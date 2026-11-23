@@ -1,0 +1,367 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PhrameCms\Api\Http\Support;
+
+use JsonException;
+use PhrameCms\Api\Document\JsonApiDocument;
+use PhrameCms\Config\Exception\ConfigException;
+use PhrameCms\Config\Exception\ConfigValidationException;
+use PhrameCms\Config\Exception\InvalidConfigNameException;
+use PhrameCms\Config\Exception\SnapshotNotFoundException;
+use PhrameCms\Core\Contract\ActorInterface;
+use PhrameCms\Core\Exception\AuthorizationException;
+use PhrameCms\Core\Exception\ValidationException;
+use PhrameCms\Core\Operation\ExecutionContext;
+use PhrameCms\Core\Schema\ValidationError;
+use PhrameCms\Core\Schema\ValidationResult;
+use PhrameCms\Entity\Exception\EntityException;
+use PhrameCms\Entity\Exception\EntityNotFoundException;
+use PhrameCms\Entity\Exception\InvalidWorkflowTransitionException;
+use PhrameCms\Entity\Exception\SchemaConflictException;
+use PhrameCms\Routing\Exception\HttpException;
+use PhrameCms\Routing\Exception\RouteNotFoundException;
+use PhrameCms\Routing\Http\ProblemDetails;
+use PhrameCms\Routing\Http\ProblemDetailsResponder;
+use PhrameCms\Routing\HttpKernel;
+use Psr\Http\Message\ResponseFactoryInterface;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+use Psr\Http\Message\StreamFactoryInterface;
+use Throwable;
+
+final readonly class ApiResponder
+{
+    public const string JSON_API_CONTENT_TYPE = 'application/vnd.api+json';
+    public const string ACTOR_ATTRIBUTE = 'phrame.actor';
+    public const string IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key';
+    public const string UNAUTHORIZED_TYPE = 'https://phramecms.dev/problems/unauthorized';
+    public const string NOT_FOUND_TYPE = 'https://phramecms.dev/problems/not-found';
+
+    public function __construct(
+        private ResponseFactoryInterface $responseFactory,
+        private StreamFactoryInterface $streamFactory,
+        private ProblemDetailsResponder $problemDetailsResponder,
+    ) {}
+
+    /**
+     * @param array<string, string> $headers
+     */
+    public function jsonApi(
+        JsonApiDocument $document,
+        ServerRequestInterface $request,
+        int $status = 200,
+        array $headers = [],
+    ): ResponseInterface {
+        $payload = json_encode(
+            $document->toArray(),
+            JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE,
+        );
+
+        $response = $this->responseFactory
+            ->createResponse($status)
+            ->withHeader('Content-Type', self::JSON_API_CONTENT_TYPE)
+            ->withBody($this->streamFactory->createStream($payload));
+
+        foreach ($headers as $name => $value) {
+            if (strtolower($name) === 'content-type') {
+                continue;
+            }
+
+            $response = $response->withHeader($name, $value);
+        }
+
+        return $this->attachCorrelationId($response, $request);
+    }
+
+    public function fromThrowable(Throwable $exception, ServerRequestInterface $request): ResponseInterface
+    {
+        $response = $this->mapThrowableToResponse($exception, $request);
+
+        return $this->attachCorrelationId($response, $request);
+    }
+
+    public function createExecutionContext(
+        ServerRequestInterface $request,
+        bool $mutating,
+        bool $dryRun = false,
+    ): ExecutionContext {
+        $actor = $this->resolveActor($request);
+        $correlationId = $this->resolveCorrelationId($request) ?? self::generateCorrelationId();
+
+        $idempotencyKey = null;
+        if ($mutating) {
+            $rawKey = trim($request->getHeaderLine(self::IDEMPOTENCY_KEY_HEADER));
+            if ($rawKey !== '') {
+                $idempotencyKey = $rawKey;
+            }
+        }
+
+        return new ExecutionContext(
+            actor: $actor,
+            correlationId: $correlationId,
+            dryRun: $mutating && $dryRun,
+            idempotencyKey: $idempotencyKey,
+        );
+    }
+
+    public function resolveActor(ServerRequestInterface $request): ActorInterface
+    {
+        $actor = $request->getAttribute(self::ACTOR_ATTRIBUTE);
+        if (!$actor instanceof ActorInterface) {
+            throw new HttpException(
+                statusCode: 401,
+                message: 'Authentication required.',
+                headers: ['WWW-Authenticate' => 'Bearer'],
+            );
+        }
+
+        return $actor;
+    }
+
+    public function requireRouteParam(ServerRequestInterface $request, string $name): string
+    {
+        $value = $this->optionalRouteParam($request, $name);
+        if ($value === null) {
+            throw new RouteNotFoundException(sprintf('Missing required route parameter "%s".', $name));
+        }
+
+        return $value;
+    }
+
+    public function optionalRouteParam(ServerRequestInterface $request, string $name): ?string
+    {
+        $params = $request->getAttribute(HttpKernel::ROUTE_PARAMS_ATTRIBUTE);
+        if (!is_array($params)) {
+            return null;
+        }
+
+        $value = $params[$name] ?? null;
+        if (!is_string($value) || trim($value) === '') {
+            return null;
+        }
+
+        return $value;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function queryParams(ServerRequestInterface $request): array
+    {
+        $normalized = [];
+        foreach ($request->getQueryParams() as $key => $value) {
+            $normalized[(string) $key] = $value;
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * @return array<string, mixed>
+     *
+     * @throws ValidationException
+     */
+    public function decodeJsonBody(ServerRequestInterface $request): array
+    {
+        $raw = (string) $request->getBody();
+        if (trim($raw) === '') {
+            throw ValidationException::fromResult(
+                ValidationResult::invalid([
+                    new ValidationError('', 'Request body must be a non-empty JSON object.', 'json'),
+                ]),
+            );
+        }
+
+        try {
+            $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException $e) {
+            throw ValidationException::fromResult(
+                ValidationResult::invalid([
+                    new ValidationError('', sprintf('Invalid JSON request body: %s', $e->getMessage()), 'json'),
+                ]),
+                previous: $e,
+            );
+        }
+
+        if (!is_array($decoded) || ($decoded !== [] && array_is_list($decoded))) {
+            throw ValidationException::fromResult(
+                ValidationResult::invalid([
+                    new ValidationError('', 'Request body must decode to a JSON object.', 'type'),
+                ]),
+            );
+        }
+
+        /** @var array<string, mixed> $result */
+        $result = [];
+        foreach ($decoded as $key => $value) {
+            $result[(string) $key] = $value;
+        }
+
+        return $result;
+    }
+
+    public function notFound(string $detail, ServerRequestInterface $request): ResponseInterface
+    {
+        $problem = new ProblemDetails(
+            type: self::NOT_FOUND_TYPE,
+            title: 'Not Found',
+            status: 404,
+            detail: $detail,
+            instance: self::resolveInstance($request),
+        );
+
+        return $this->attachCorrelationId(
+            $this->problemDetailsResponder->createResponse($problem),
+            $request,
+        );
+    }
+
+    private function mapThrowableToResponse(Throwable $exception, ServerRequestInterface $request): ResponseInterface
+    {
+        if (
+            $exception instanceof HttpException
+            && $exception->statusCode() === 401
+        ) {
+            $problem = new ProblemDetails(
+                type: self::UNAUTHORIZED_TYPE,
+                title: 'Unauthorized',
+                status: 401,
+                detail: $exception->getMessage() !== '' ? $exception->getMessage() : 'Authentication required.',
+                instance: self::resolveInstance($request),
+            );
+
+            return $this->problemDetailsResponder->createResponse($problem, $exception->headers());
+        }
+
+        if (
+            $exception instanceof HttpException
+            || $exception instanceof ValidationException
+            || $exception instanceof AuthorizationException
+        ) {
+            return $this->problemDetailsResponder->respond($exception, $request);
+        }
+
+        if ($exception instanceof EntityNotFoundException || $exception instanceof SnapshotNotFoundException) {
+            $problem = new ProblemDetails(
+                type: self::NOT_FOUND_TYPE,
+                title: 'Not Found',
+                status: 404,
+                detail: $exception->getMessage() !== '' ? $exception->getMessage() : 'Resource not found.',
+                instance: self::resolveInstance($request),
+            );
+
+            return $this->problemDetailsResponder->createResponse($problem);
+        }
+
+        if ($exception instanceof ConfigValidationException) {
+            return $this->problemDetailsResponder->respond(
+                ValidationException::fromResult($exception->validationResult(), $exception->getMessage(), previous: $exception),
+                $request,
+            );
+        }
+
+        if ($exception instanceof InvalidConfigNameException) {
+            return $this->problemDetailsResponder->respond(
+                ValidationException::fromResult(
+                    ValidationResult::invalid([new ValidationError('name', $exception->getMessage(), 'pattern')]),
+                    $exception->getMessage(),
+                    previous: $exception,
+                ),
+                $request,
+            );
+        }
+
+        if ($exception instanceof InvalidWorkflowTransitionException) {
+            return $this->problemDetailsResponder->respond(
+                ValidationException::fromResult(
+                    ValidationResult::invalid([new ValidationError('state', $exception->getMessage(), 'transition')]),
+                    $exception->getMessage(),
+                    previous: $exception,
+                ),
+                $request,
+            );
+        }
+
+        if ($exception instanceof SchemaConflictException) {
+            return $this->problemDetailsResponder->respond(
+                new HttpException(409, $exception->getMessage(), previous: $exception),
+                $request,
+            );
+        }
+
+        if ($exception instanceof EntityException) {
+            if (str_contains($exception->getMessage(), 'already exists')) {
+                return $this->problemDetailsResponder->respond(
+                    new HttpException(409, $exception->getMessage(), previous: $exception),
+                    $request,
+                );
+            }
+
+            return $this->problemDetailsResponder->respond(
+                ValidationException::fromResult(
+                    ValidationResult::invalid([new ValidationError('', $exception->getMessage(), 'entity')]),
+                    $exception->getMessage(),
+                    previous: $exception,
+                ),
+                $request,
+            );
+        }
+
+        if ($exception instanceof ConfigException) {
+            return $this->problemDetailsResponder->respond(
+                ValidationException::fromResult(
+                    ValidationResult::invalid([new ValidationError('', $exception->getMessage(), 'config')]),
+                    $exception->getMessage(),
+                    previous: $exception,
+                ),
+                $request,
+            );
+        }
+
+        return $this->problemDetailsResponder->respond($exception, $request);
+    }
+
+    private function attachCorrelationId(ResponseInterface $response, ServerRequestInterface $request): ResponseInterface
+    {
+        if ($response->getHeaderLine(HttpKernel::CORRELATION_ID_HEADER) !== '') {
+            return $response;
+        }
+
+        $correlationId = $this->resolveCorrelationId($request);
+        if ($correlationId === null) {
+            return $response;
+        }
+
+        return $response->withHeader(HttpKernel::CORRELATION_ID_HEADER, $correlationId);
+    }
+
+    private function resolveCorrelationId(ServerRequestInterface $request): ?string
+    {
+        $attr = $request->getAttribute(HttpKernel::CORRELATION_ID_ATTRIBUTE);
+        if (is_string($attr) && trim($attr) !== '') {
+            return trim($attr);
+        }
+
+        $header = trim($request->getHeaderLine(HttpKernel::CORRELATION_ID_HEADER));
+
+        return $header !== '' ? $header : null;
+    }
+
+    private static function resolveInstance(ServerRequestInterface $request): ?string
+    {
+        $path = $request->getUri()->getPath();
+
+        return $path !== '' ? $path : null;
+    }
+
+    private static function generateCorrelationId(): string
+    {
+        $bytes = random_bytes(16);
+        $bytes[6] = chr((ord($bytes[6]) & 0x0f) | 0x40);
+        $bytes[8] = chr((ord($bytes[8]) & 0x3f) | 0x80);
+
+        return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($bytes), 4));
+    }
+}
