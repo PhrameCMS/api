@@ -88,6 +88,23 @@ final class ApiResponderTest extends TestCase
         self::assertSame(201, $jsonApiRes->getStatusCode());
         self::assertSame('application/vnd.api+json', $jsonApiRes->getHeaderLine('Content-Type'));
         self::assertSame('/api/v1/content/node/article/ent_1', $jsonApiRes->getHeaderLine('Location'));
+
+        // json preserves custom headers and defaults to 200 application/json
+        $defaultJsonRes = $responder->json(['ok' => true], $request);
+        self::assertSame(200, $defaultJsonRes->getStatusCode());
+        self::assertSame('application/json', $defaultJsonRes->getHeaderLine('Content-Type'));
+
+        $jsonRes = $responder->json(
+            ['openapi' => '3.1.0'],
+            $request,
+            201,
+            ApiResponder::JSON_CONTENT_TYPE,
+            ['X-Spec' => '1', 'Content-Type' => 'text/plain'],
+        );
+        self::assertSame(201, $jsonRes->getStatusCode());
+        self::assertSame('application/json', $jsonRes->getHeaderLine('Content-Type'));
+        self::assertSame('1', $jsonRes->getHeaderLine('X-Spec'));
+        self::assertSame('map-corr', $jsonRes->getHeaderLine('X-Correlation-Id'));
     }
 
     public function testExecutionContextAndRouteParamHelpers(): void

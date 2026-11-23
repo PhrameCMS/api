@@ -33,6 +33,7 @@ use Throwable;
 
 final readonly class ApiResponder
 {
+    public const string JSON_CONTENT_TYPE = 'application/json';
     public const string JSON_API_CONTENT_TYPE = 'application/vnd.api+json';
     public const string ACTOR_ATTRIBUTE = 'phrame.actor';
     public const string IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key';
@@ -54,15 +55,35 @@ final readonly class ApiResponder
         int $status = 200,
         array $headers = [],
     ): ResponseInterface {
-        $payload = json_encode(
-            $document->toArray(),
+        return $this->json(
+            payload: $document->toArray(),
+            request: $request,
+            status: $status,
+            contentType: self::JSON_API_CONTENT_TYPE,
+            headers: $headers,
+        );
+    }
+
+    /**
+     * @param array<array-key, mixed> $payload
+     * @param array<string, string> $headers
+     */
+    public function json(
+        array $payload,
+        ServerRequestInterface $request,
+        int $status = 200,
+        string $contentType = self::JSON_CONTENT_TYPE,
+        array $headers = [],
+    ): ResponseInterface {
+        $encoded = json_encode(
+            $payload,
             JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE,
         );
 
         $response = $this->responseFactory
             ->createResponse($status)
-            ->withHeader('Content-Type', self::JSON_API_CONTENT_TYPE)
-            ->withBody($this->streamFactory->createStream($payload));
+            ->withHeader('Content-Type', $contentType)
+            ->withBody($this->streamFactory->createStream($encoded));
 
         foreach ($headers as $name => $value) {
             if (strtolower($name) === 'content-type') {
