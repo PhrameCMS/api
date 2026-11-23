@@ -14,7 +14,7 @@
 
 ## Coding Standards
 - PHP `^8.5`, `declare(strict_types=1);` in every PHP file.
-- PSR-4 namespace: `Phrame\Api\` -> `src/`, tests: `Phrame\Api\Tests\` -> `tests/`.
+- PSR-4 namespace: `PhrameCms\Api\` -> `src/`, tests: `PhrameCms\Api\Tests\` -> `tests/`.
 - Errors MUST follow RFC 9457 Problem Details via `phramecms/routing`.
 
 ## Workflow & Verification
