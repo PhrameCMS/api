@@ -32,7 +32,10 @@ final readonly class ResourceSerializer implements ResourceSerializerInterface
             type: sprintf('%s--%s', $entity->entityType, $entity->bundle),
             id: $entity->id,
             attributes: $attributes,
-            meta: ['revisionId' => $entity->revisionId],
+            meta: [
+                'revisionId' => $entity->revisionId,
+                'displayLabel' => $entity->displayLabel(),
+            ],
         );
     }
 

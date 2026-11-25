@@ -272,6 +272,15 @@ final readonly class OpenApiGenerator implements OpenApiGeneratorInterface
             $fieldsSchema['description'] = $compiledSchema['description'];
         }
 
+        $labelTemplate = is_string($compiledSchema['x-phrame-label-template'] ?? null)
+            && $compiledSchema['x-phrame-label-template'] !== ''
+            ? $compiledSchema['x-phrame-label-template']
+            : null;
+
+        if ($labelTemplate !== null) {
+            $fieldsSchema['x-phrame-label-template'] = $labelTemplate;
+        }
+
         if ($required !== []) {
             $fieldsSchema['required'] = $required;
         }
@@ -312,12 +321,17 @@ final readonly class OpenApiGenerator implements OpenApiGeneratorInterface
                     'type' => 'object',
                     'properties' => [
                         'revisionId' => ['type' => 'string'],
+                        'displayLabel' => ['type' => 'string'],
                     ],
                     'additionalProperties' => true,
                 ],
             ],
             'additionalProperties' => false,
         ];
+
+        if ($labelTemplate !== null) {
+            $resourceSchema['x-phrame-label-template'] = $labelTemplate;
+        }
 
         $documentSchema = [
             'type' => 'object',

@@ -35,13 +35,57 @@ final class ResourceSerializerTest extends TestCase
             'createdBy' => 'usr_1',
             'updatedBy' => 'usr_2',
         ], $full->attributes);
-        self::assertSame(['revisionId' => 'rev_1'], $full->meta);
+        self::assertSame([
+            'revisionId' => 'rev_1',
+            'displayLabel' => 'Hello World',
+        ], $full->meta);
 
         $sparse = $serializer->serializeEntity($entity, ['title', 'state']);
         self::assertSame([
             'title' => 'Hello World',
             'state' => 'published',
         ], $sparse->attributes);
+        self::assertSame([
+            'revisionId' => 'rev_1',
+            'displayLabel' => 'Hello World',
+        ], $sparse->meta);
+    }
+
+    public function testEmitsResolvedDisplayLabelInMetaWithoutAttributeCollisionEvenWithSparseFields(): void
+    {
+        $serializer = new ResourceSerializer();
+        $entity = new EntityRecord(
+            id: 'person_ada',
+            entityType: 'profile',
+            bundle: 'person',
+            revisionId: 'rev_9',
+            state: WorkflowState::Published,
+            fields: [
+                'first_name' => 'Ada',
+                'last_name' => 'Lovelace',
+                'slug' => 'ada-lovelace',
+                'displayLabel' => 'User-defined attribute value',
+            ],
+            createdAt: new DateTimeImmutable('2026-11-25T10:00:00+00:00'),
+            updatedAt: new DateTimeImmutable('2026-11-25T10:30:00+00:00'),
+            createdBy: 'usr_1',
+            updatedBy: 'usr_2',
+            displayLabel: 'Ada Lovelace',
+        );
+
+        $full = $serializer->serializeEntity($entity);
+        self::assertSame('User-defined attribute value', $full->attributes['displayLabel']);
+        self::assertSame([
+            'revisionId' => 'rev_9',
+            'displayLabel' => 'Ada Lovelace',
+        ], $full->meta);
+
+        $sparse = $serializer->serializeEntity($entity, ['slug']);
+        self::assertSame(['slug' => 'ada-lovelace'], $sparse->attributes);
+        self::assertSame([
+            'revisionId' => 'rev_9',
+            'displayLabel' => 'Ada Lovelace',
+        ], $sparse->meta);
     }
 
     public function testSerializesMiddleCollectionPageWithPreservedQueryLinks(): void

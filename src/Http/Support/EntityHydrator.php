@@ -53,6 +53,11 @@ final class EntityHydrator
             throw new EntityException(sprintf('Serialized entity "%s" has invalid timestamp.', $id), 0, $e);
         }
 
+        $displayLabel = $data['displayLabel'] ?? null;
+        if ($displayLabel !== null && !is_string($displayLabel)) {
+            throw new EntityException('Serialized entity field "displayLabel" must be a string.');
+        }
+
         return new EntityRecord(
             id: $id,
             entityType: $entityType,
@@ -64,6 +69,7 @@ final class EntityHydrator
             updatedAt: $updatedAt,
             createdBy: $createdBy,
             updatedBy: $updatedBy,
+            displayLabel: $displayLabel,
         );
     }
 

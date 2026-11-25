@@ -526,6 +526,169 @@ final class ContentControllerTest extends TestCase
         self::assertSame(422, $mismatchId->getStatusCode());
     }
 
+    public function testCompositeLabelTemplateDisplayLabelAcrossEndpointsSparseFieldsetsAndIncludes(): void
+    {
+        $harness = new TestApiHarness();
+
+        $systemActor = new class implements ActorInterface {
+            public function id(): string
+            {
+                return 'system_seed';
+            }
+
+            public function type(): ActorType
+            {
+                return ActorType::Agent;
+            }
+
+            public function scopes(): array
+            {
+                return ['*'];
+            }
+
+            public function onBehalfOf(): ?string
+            {
+                return null;
+            }
+
+            public function sessionId(): ?string
+            {
+                return null;
+            }
+        };
+
+        $ctx = new ExecutionContext($systemActor, 'seed-display-label');
+        $ops = [
+            ['entity_type.create', ['id' => 'profile', 'label' => 'Profile']],
+            ['bundle.create', [
+                'entity_type' => 'profile',
+                'id' => 'person',
+                'label' => 'Person',
+                'default_state' => 'published',
+                'label_template' => '{first_name} {last_name}',
+            ]],
+            ['field_storage.create', ['entity_type' => 'profile', 'name' => 'first_name', 'type' => 'string']],
+            ['field_storage.create', ['entity_type' => 'profile', 'name' => 'last_name', 'type' => 'string']],
+            ['field_instance.attach', ['entity_type' => 'profile', 'bundle' => 'person', 'field_name' => 'first_name', 'label' => 'First Name', 'required' => true]],
+            ['field_instance.attach', ['entity_type' => 'profile', 'bundle' => 'person', 'field_name' => 'last_name', 'label' => 'Last Name', 'required' => true]],
+
+            ['entity_type.create', ['id' => 'node', 'label' => 'Node']],
+            ['bundle.create', [
+                'entity_type' => 'node',
+                'id' => 'article',
+                'label' => 'Article',
+                'default_state' => 'draft',
+                'label_template' => '{title} ({state})',
+            ]],
+            ['field_storage.create', ['entity_type' => 'node', 'name' => 'title', 'type' => 'string']],
+            ['field_storage.create', ['entity_type' => 'node', 'name' => 'slug', 'type' => 'string']],
+            ['field_storage.create', [
+                'entity_type' => 'node',
+                'name' => 'author',
+                'type' => 'entity_reference',
+                'settings' => ['target_entity_type' => 'profile', 'target_bundles' => ['person']],
+            ]],
+            ['field_instance.attach', ['entity_type' => 'node', 'bundle' => 'article', 'field_name' => 'title', 'label' => 'Title', 'required' => true]],
+            ['field_instance.attach', ['entity_type' => 'node', 'bundle' => 'article', 'field_name' => 'slug', 'label' => 'Slug', 'required' => true]],
+            ['field_instance.attach', ['entity_type' => 'node', 'bundle' => 'article', 'field_name' => 'author', 'label' => 'Author', 'required' => false]],
+        ];
+
+        foreach ($ops as [$op, $input]) {
+            $harness->operationBus->execute(new OperationRequest($op, $input, $ctx));
+        }
+
+        $adminToken = $harness->issueToken('display_label_admin', ['*']);
+
+        // 1. POST create person -> meta.displayLabel reflects composite template
+        $personCreate = $harness->request('POST', '/api/v1/content/profile/person', $adminToken, [
+            'data' => [
+                'type' => 'profile--person',
+                'id' => 'person_ada',
+                'attributes' => [
+                    'first_name' => 'Ada',
+                    'last_name' => 'Lovelace',
+                ],
+            ],
+        ]);
+        self::assertSame(201, $personCreate->getStatusCode());
+        $personData = TestApiHarness::arr(TestApiHarness::decodeJson($personCreate)['data']);
+        self::assertSame('Ada Lovelace', TestApiHarness::arr($personData['meta'])['displayLabel']);
+
+        // 2. POST create article referencing person_ada -> meta.displayLabel resolves composite template
+        $articleCreate = $harness->request('POST', '/api/v1/content/node/article', $adminToken, [
+            'data' => [
+                'type' => 'node--article',
+                'id' => 'art_ada',
+                'attributes' => [
+                    'title' => 'Analytical Engine',
+                    'slug' => 'analytical-engine',
+                ],
+                'relationships' => [
+                    'author' => ['data' => ['type' => 'profile--person', 'id' => 'person_ada']],
+                ],
+            ],
+        ]);
+        self::assertSame(201, $articleCreate->getStatusCode());
+        $articleCreateData = TestApiHarness::arr(TestApiHarness::decodeJson($articleCreate)['data']);
+        self::assertSame('Analytical Engine (draft)', TestApiHarness::arr($articleCreateData['meta'])['displayLabel']);
+
+        // 3. GET single with ?include=author and sparse fieldsets -> both primary and included preserve meta.displayLabel
+        $getSingle = $harness->request(
+            'GET',
+            '/api/v1/content/node/article/art_ada?include=author&fields[node--article]=slug&fields[profile--person]=first_name',
+            $adminToken,
+        );
+        self::assertSame(200, $getSingle->getStatusCode());
+        $getSingleJson = TestApiHarness::decodeJson($getSingle);
+        $singleData = TestApiHarness::arr($getSingleJson['data']);
+        $singleIncluded = TestApiHarness::arr($getSingleJson['included']);
+        self::assertSame(['slug' => 'analytical-engine'], $singleData['attributes']);
+        self::assertSame('Analytical Engine (draft)', TestApiHarness::arr($singleData['meta'])['displayLabel']);
+        self::assertCount(1, $singleIncluded);
+        $includedPerson = TestApiHarness::arr($singleIncluded[0]);
+        self::assertSame(['first_name' => 'Ada'], $includedPerson['attributes']);
+        self::assertSame('Ada Lovelace', TestApiHarness::arr($includedPerson['meta'])['displayLabel']);
+
+        // 4. GET collection with ?include=author and sparse fieldsets -> both primary and included preserve meta.displayLabel
+        $getList = $harness->request(
+            'GET',
+            '/api/v1/content/node/article?include=author&fields[node--article]=slug&fields[profile--person]=last_name',
+            $adminToken,
+        );
+        self::assertSame(200, $getList->getStatusCode());
+        $getListJson = TestApiHarness::decodeJson($getList);
+        $listData = TestApiHarness::arr($getListJson['data']);
+        $listIncluded = TestApiHarness::arr($getListJson['included']);
+        self::assertCount(1, $listData);
+        $listItem = TestApiHarness::arr($listData[0]);
+        self::assertSame(['slug' => 'analytical-engine'], $listItem['attributes']);
+        self::assertSame('Analytical Engine (draft)', TestApiHarness::arr($listItem['meta'])['displayLabel']);
+        self::assertCount(1, $listIncluded);
+        $listIncludedPerson = TestApiHarness::arr($listIncluded[0]);
+        self::assertSame(['last_name' => 'Lovelace'], $listIncludedPerson['attributes']);
+        self::assertSame('Ada Lovelace', TestApiHarness::arr($listIncludedPerson['meta'])['displayLabel']);
+
+        // 5. PATCH updates fields -> meta.displayLabel reflects updated composite label
+        $patchRes = $harness->request('PATCH', '/api/v1/content/node/article/art_ada', $adminToken, [
+            'data' => [
+                'type' => 'node--article',
+                'id' => 'art_ada',
+                'attributes' => ['title' => 'Notes on Engine'],
+            ],
+        ]);
+        self::assertSame(200, $patchRes->getStatusCode());
+        $patchData = TestApiHarness::arr(TestApiHarness::decodeJson($patchRes)['data']);
+        self::assertSame('Notes on Engine (draft)', TestApiHarness::arr($patchData['meta'])['displayLabel']);
+
+        // 6. POST .../transitions -> meta.displayLabel reflects updated workflow state
+        $transitionRes = $harness->request('POST', '/api/v1/content/node/article/art_ada/transitions', $adminToken, [
+            'state' => 'published',
+        ]);
+        self::assertSame(200, $transitionRes->getStatusCode());
+        $transitionData = TestApiHarness::arr(TestApiHarness::decodeJson($transitionRes)['data']);
+        self::assertSame('Notes on Engine (published)', TestApiHarness::arr($transitionData['meta'])['displayLabel']);
+    }
+
     private function seedContentSchema(TestApiHarness $harness): void
     {
         $systemActor = new class implements ActorInterface {

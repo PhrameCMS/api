@@ -241,6 +241,8 @@ final class OpenApiGeneratorTest extends TestCase
         self::assertArrayHasKey('slug', $updatedFieldProps);
         self::assertSame(['slug', 'title'], $updatedFields['required']);
 
+        self::assertArrayNotHasKey('x-phrame-label-template', $updatedFields);
+
         self::assertSame([
             'type' => 'object',
             'description' => 'JSON:API resource for node/article.',
@@ -271,12 +273,38 @@ final class OpenApiGeneratorTest extends TestCase
                     'type' => 'object',
                     'properties' => [
                         'revisionId' => ['type' => 'string'],
+                        'displayLabel' => ['type' => 'string'],
                     ],
                     'additionalProperties' => true,
                 ],
             ],
             'additionalProperties' => false,
         ], $updatedSchemas['node--article.Resource']);
+
+        // 4. Bundle with labelTemplate preserves x-phrame-label-template in OpenAPI schemas
+        $registry->saveEntityType(new EntityTypeDefinition('profile', 'Profile'));
+        $registry->saveBundle(new BundleDefinition(
+            entityType: 'profile',
+            id: 'person',
+            label: 'Person',
+            description: 'Person profile',
+            labelTemplate: '{first_name} {last_name}',
+        ));
+        $registry->saveFieldStorage(new FieldStorageDefinition('profile', 'first_name', 'string'));
+        $registry->saveFieldStorage(new FieldStorageDefinition('profile', 'last_name', 'string'));
+        $registry->saveFieldInstance(new FieldInstanceDefinition('profile', 'person', 'first_name', 'First Name', required: true));
+        $registry->saveFieldInstance(new FieldInstanceDefinition('profile', 'person', 'last_name', 'Last Name', required: true));
+
+        $afterPerson = $generator->generate();
+        $personSchemas = TestApiHarness::arr(TestApiHarness::arr($afterPerson['components'])['schemas']);
+        $personFields = TestApiHarness::arr($personSchemas['profile--person.Fields']);
+        $personResource = TestApiHarness::arr($personSchemas['profile--person.Resource']);
+        $personResourceProps = TestApiHarness::arr($personResource['properties']);
+        $personMetaProps = TestApiHarness::arr(TestApiHarness::arr($personResourceProps['meta'])['properties']);
+
+        self::assertSame('{first_name} {last_name}', $personFields['x-phrame-label-template']);
+        self::assertSame('{first_name} {last_name}', $personResource['x-phrame-label-template']);
+        self::assertSame(['type' => 'string'], $personMetaProps['displayLabel']);
 
         self::assertSame([
             'type' => 'object',
@@ -319,6 +347,7 @@ final class OpenApiGeneratorTest extends TestCase
                 'tag' => [
                     'title' => '',
                     'type' => 'object',
+                    'x-phrame-label-template' => '',
                     'properties' => ['name' => ['type' => 'string']],
                     'required' => ['name', ''],
                 ],
@@ -327,12 +356,14 @@ final class OpenApiGeneratorTest extends TestCase
                 'page' => [
                     'title' => 'Page',
                     'type' => 'object',
+                    'x-phrame-label-template' => 123,
                     'properties' => [],
                     'additionalProperties' => false,
                 ],
                 'article' => [
                     'title' => 'Article',
                     'type' => 'object',
+                    'x-phrame-label-template' => '{title}',
                     'properties' => ['title' => ['type' => 'string']],
                     'required' => ['title'],
                     'additionalProperties' => true,
@@ -357,6 +388,12 @@ final class OpenApiGeneratorTest extends TestCase
         self::assertSame('tag', TestApiHarness::arr($schemas['taxonomy--tag.Fields'])['title']);
         self::assertSame(['name'], TestApiHarness::arr($schemas['taxonomy--tag.Fields'])['required']);
         self::assertArrayNotHasKey('required', TestApiHarness::arr($schemas['node--page.Fields']));
+        self::assertSame('{title}', TestApiHarness::arr($schemas['node--article.Fields'])['x-phrame-label-template']);
+        self::assertSame('{title}', TestApiHarness::arr($schemas['node--article.Resource'])['x-phrame-label-template']);
+        self::assertArrayNotHasKey('x-phrame-label-template', TestApiHarness::arr($schemas['taxonomy--tag.Fields']));
+        self::assertArrayNotHasKey('x-phrame-label-template', TestApiHarness::arr($schemas['taxonomy--tag.Resource']));
+        self::assertArrayNotHasKey('x-phrame-label-template', TestApiHarness::arr($schemas['node--page.Fields']));
+        self::assertArrayNotHasKey('x-phrame-label-template', TestApiHarness::arr($schemas['node--page.Resource']));
 
         $schemaKeys = array_keys($schemas);
         $nodeArticlePos = array_search('node--article.Fields', $schemaKeys, true);
