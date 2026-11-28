@@ -195,4 +195,127 @@ final class QueryParserTest extends TestCase
             }
         }
     }
+
+    public function testRejectsUnrecognizedTopLevelQueryParametersWithActionableHints(): void
+    {
+        $parser = new QueryParser();
+
+        $cases = [
+            'limit' => [
+                'params' => ['limit' => '3'],
+                'path' => 'limit',
+                'message' => 'Unrecognized query parameter "limit". Use "page[limit]" instead of "limit".',
+            ],
+            'offset' => [
+                'params' => ['offset' => '10'],
+                'path' => 'offset',
+                'message' => 'Unrecognized query parameter "offset". Use "page[offset]" instead of "offset".',
+            ],
+            'filters' => [
+                'params' => ['filters' => ['state' => 'published']],
+                'path' => 'filters',
+                'message' => 'Unrecognized query parameter "filters". Use "filter[...]" instead of "filters".',
+            ],
+            'unknown' => [
+                'params' => ['foo' => 'bar'],
+                'path' => 'foo',
+                'message' => 'Unrecognized query parameter "foo". Supported query parameters: filter, sort, page, fields, include, dry_run.',
+            ],
+        ];
+
+        foreach ($cases as $name => $case) {
+            try {
+                $parser->parse($case['params']);
+                self::fail(sprintf('Expected ValidationException for case "%s".', $name));
+            } catch (ValidationException $e) {
+                $errors = $e->errors();
+                self::assertCount(1, $errors);
+                self::assertSame($case['path'], $errors[0]->path);
+                self::assertSame($case['message'], $errors[0]->message);
+                self::assertSame('additionalProperties', $errors[0]->keyword);
+            }
+        }
+    }
+
+    public function testRejectsUnrecognizedQueryParametersCombinedWithValidParameters(): void
+    {
+        $parser = new QueryParser();
+
+        try {
+            $parser->parse([
+                'filter' => ['state' => 'published'],
+                'limit' => '3',
+                'offset' => '10',
+                'foo' => 'bar',
+            ]);
+            self::fail('Expected ValidationException was not thrown.');
+        } catch (ValidationException $e) {
+            $errorsByPath = $e->validationResult()->errorsByPath();
+            self::assertSame(
+                ['Unrecognized query parameter "limit". Use "page[limit]" instead of "limit".'],
+                $errorsByPath['limit'] ?? null,
+            );
+            self::assertSame(
+                ['Unrecognized query parameter "offset". Use "page[offset]" instead of "offset".'],
+                $errorsByPath['offset'] ?? null,
+            );
+            self::assertSame(
+                ['Unrecognized query parameter "foo". Supported query parameters: filter, sort, page, fields, include, dry_run.'],
+                $errorsByPath['foo'] ?? null,
+            );
+            self::assertCount(3, $e->errors());
+        }
+    }
+
+    public function testRejectsUnrecognizedPaginationSubKeysWithActionableHints(): void
+    {
+        $parser = new QueryParser();
+
+        foreach ([
+            'size' => ['params' => ['page' => ['size' => '5']], 'subKey' => 'size'],
+            'number' => ['params' => ['page' => ['number' => '2']], 'subKey' => 'number'],
+            'numeric_index' => ['params' => ['page' => ['5']], 'subKey' => '0'],
+        ] as $name => $case) {
+            try {
+                $parser->parse($case['params']);
+                self::fail(sprintf('Expected ValidationException for pagination case "%s".', $name));
+            } catch (ValidationException $e) {
+                $errors = $e->errors();
+                self::assertCount(1, $errors);
+                self::assertSame('page.' . $case['subKey'], $errors[0]->path);
+                self::assertSame(
+                    sprintf(
+                        'Unrecognized pagination parameter "page[%s]". Supported pagination parameters: "page[limit]" and "page[offset]".',
+                        $case['subKey'],
+                    ),
+                    $errors[0]->message,
+                );
+                self::assertSame('additionalProperties', $errors[0]->keyword);
+            }
+        }
+
+        // Valid pagination sub-key followed by unknown sub-key still rejects the unknown key
+        try {
+            $parser->parse([
+                'page' => [
+                    'limit' => '10',
+                    'size' => '5',
+                    'number' => '2',
+                ],
+            ]);
+            self::fail('Expected ValidationException was not thrown.');
+        } catch (ValidationException $e) {
+            $errorsByPath = $e->validationResult()->errorsByPath();
+            self::assertArrayNotHasKey('page.limit', $errorsByPath);
+            self::assertSame(
+                ['Unrecognized pagination parameter "page[size]". Supported pagination parameters: "page[limit]" and "page[offset]".'],
+                $errorsByPath['page.size'] ?? null,
+            );
+            self::assertSame(
+                ['Unrecognized pagination parameter "page[number]". Supported pagination parameters: "page[limit]" and "page[offset]".'],
+                $errorsByPath['page.number'] ?? null,
+            );
+            self::assertCount(2, $e->errors());
+        }
+    }
 }

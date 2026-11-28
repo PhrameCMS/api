@@ -15,6 +15,29 @@ final readonly class QueryParser implements QueryParserInterface
     public const int DEFAULT_LIMIT = 50;
     public const int DEFAULT_MAX_LIMIT = 100;
 
+    /** @var list<string> */
+    private const array ALLOWED_TOP_LEVEL_PARAMS = [
+        'filter',
+        'sort',
+        'page',
+        'fields',
+        'include',
+        'dry_run',
+    ];
+
+    /** @var list<string> */
+    private const array ALLOWED_PAGE_PARAMS = [
+        'limit',
+        'offset',
+    ];
+
+    /** @var array<string, string> */
+    private const array TOP_LEVEL_PARAM_HINTS = [
+        'limit' => 'Use "page[limit]" instead of "limit".',
+        'offset' => 'Use "page[offset]" instead of "offset".',
+        'filters' => 'Use "filter[...]" instead of "filters".',
+    ];
+
     public function __construct(
         private int $defaultLimit = self::DEFAULT_LIMIT,
         private int $maxLimit = self::DEFAULT_MAX_LIMIT,
@@ -37,6 +60,7 @@ final readonly class QueryParser implements QueryParserInterface
         /** @var list<ValidationError> $errors */
         $errors = [];
 
+        $this->validateTopLevelParams($queryParams, $errors);
         $filters = $this->parseFilters($queryParams, $errors);
         $sort = $this->parseSort($queryParams, $errors);
         [$limit, $offset] = $this->parsePagination($queryParams, $errors);
@@ -57,6 +81,29 @@ final readonly class QueryParser implements QueryParserInterface
             include: $include,
             dryRun: $dryRun,
         );
+    }
+
+    /**
+     * @param array<array-key, mixed> $queryParams
+     * @param list<ValidationError> $errors
+     */
+    private function validateTopLevelParams(array $queryParams, array &$errors): void
+    {
+        foreach (array_keys($queryParams) as $param) {
+            $paramName = (string) $param;
+            if (in_array($paramName, self::ALLOWED_TOP_LEVEL_PARAMS, true)) {
+                continue;
+            }
+
+            $hint = self::TOP_LEVEL_PARAM_HINTS[$paramName]
+                ?? sprintf('Supported query parameters: %s.', implode(', ', self::ALLOWED_TOP_LEVEL_PARAMS));
+
+            $errors[] = new ValidationError(
+                $paramName,
+                sprintf('Unrecognized query parameter "%s". %s', $paramName, $hint),
+                'additionalProperties',
+            );
+        }
     }
 
     /**
@@ -171,6 +218,22 @@ final readonly class QueryParser implements QueryParserInterface
             $errors[] = new ValidationError('page', 'Query parameter "page" must be an associative map.', 'type');
 
             return [$limit, $offset];
+        }
+
+        foreach (array_keys($rawPage) as $subKey) {
+            $subKeyName = (string) $subKey;
+            if (in_array($subKeyName, self::ALLOWED_PAGE_PARAMS, true)) {
+                continue;
+            }
+
+            $errors[] = new ValidationError(
+                sprintf('page.%s', $subKeyName),
+                sprintf(
+                    'Unrecognized pagination parameter "page[%s]". Supported pagination parameters: "page[limit]" and "page[offset]".',
+                    $subKeyName,
+                ),
+                'additionalProperties',
+            );
         }
 
         if (array_key_exists('limit', $rawPage)) {

@@ -521,6 +521,37 @@ final class ContentControllerTest extends TestCase
         $badQuery = $harness->request('GET', '/api/v1/content/node/article?page[limit]=999', $readOnlyToken);
         self::assertSame(422, $badQuery->getStatusCode());
 
+        // Unrecognized query parameters -> 422 RFC 9457 Problem Details with actionable hints
+        $unknownLimit = $harness->request('GET', '/api/v1/content/node/article?limit=3', $readOnlyToken);
+        self::assertSame(422, $unknownLimit->getStatusCode());
+        self::assertSame('application/problem+json', $unknownLimit->getHeaderLine('Content-Type'));
+        $unknownLimitJson = TestApiHarness::decodeJson($unknownLimit);
+        self::assertSame('https://phramecms.dev/problems/validation-error', $unknownLimitJson['type']);
+        self::assertSame('Unprocessable Content', $unknownLimitJson['title']);
+        self::assertSame(422, $unknownLimitJson['status']);
+        self::assertSame('/api/v1/content/node/article', $unknownLimitJson['instance']);
+        $unknownLimitErrors = TestApiHarness::arr($unknownLimitJson['errors']);
+        self::assertCount(1, $unknownLimitErrors);
+        $firstError = TestApiHarness::arr($unknownLimitErrors[0]);
+        self::assertSame('limit', $firstError['path']);
+        self::assertSame('additionalProperties', $firstError['keyword']);
+        self::assertStringContainsString('Use "page[limit]" instead of "limit".', TestApiHarness::str($firstError['message']));
+
+        $unknownPageSubKey = $harness->request('GET', '/api/v1/content/node/article?page[size]=5', $readOnlyToken);
+        self::assertSame(422, $unknownPageSubKey->getStatusCode());
+        self::assertSame('application/problem+json', $unknownPageSubKey->getHeaderLine('Content-Type'));
+        $unknownPageErrors = TestApiHarness::arr(TestApiHarness::decodeJson($unknownPageSubKey)['errors']);
+        self::assertSame('page.size', TestApiHarness::arr($unknownPageErrors[0])['path']);
+        self::assertStringContainsString('page[limit]', TestApiHarness::str(TestApiHarness::arr($unknownPageErrors[0])['message']));
+
+        // Numeric query parameter key -> 422 Problem Details (not 500 TypeError)
+        $numericUnknownParam = $harness->request('GET', '/api/v1/content/node/article?123=bar', $readOnlyToken);
+        self::assertSame(422, $numericUnknownParam->getStatusCode());
+        self::assertSame('application/problem+json', $numericUnknownParam->getHeaderLine('Content-Type'));
+        $numericUnknownErrors = TestApiHarness::arr(TestApiHarness::decodeJson($numericUnknownParam)['errors']);
+        self::assertSame('123', TestApiHarness::arr($numericUnknownErrors[0])['path']);
+        self::assertSame('additionalProperties', TestApiHarness::arr($numericUnknownErrors[0])['keyword']);
+
         // Missing state in transition -> 422
         $missingState = $harness->request('POST', '/api/v1/content/node/article/dup_1/transitions', $creatorToken, [
             'data' => ['attributes' => []],

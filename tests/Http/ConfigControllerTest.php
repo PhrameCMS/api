@@ -110,6 +110,17 @@ final class ConfigControllerTest extends TestCase
         self::assertFalse($dryDeleteMeta['deleted']);
         self::assertSame(200, $harness->request('GET', '/api/v1/config/site.theme', $readerToken)->getStatusCode());
 
+        $dryDeleteWithReasonQuery = $harness->request(
+            'DELETE',
+            '/api/v1/config/site.theme?dry_run=true&reason=Dry+query+delete',
+            $writerToken,
+        );
+        self::assertSame(200, $dryDeleteWithReasonQuery->getStatusCode());
+        $dryDeleteQueryMeta = TestApiHarness::arr(TestApiHarness::decodeJson($dryDeleteWithReasonQuery)['meta']);
+        self::assertTrue($dryDeleteQueryMeta['dryRun']);
+        self::assertFalse($dryDeleteQueryMeta['deleted']);
+        self::assertSame(200, $harness->request('GET', '/api/v1/config/site.theme', $readerToken)->getStatusCode());
+
         $liveDelete = $harness->request(
             'DELETE',
             '/api/v1/config/site.theme?reason=Cleanup',
@@ -155,5 +166,10 @@ final class ConfigControllerTest extends TestCase
         // Non-string prefix query param -> 422
         $badPrefix = $harness->request('GET', '/api/v1/config?prefix[]=bad', $readerToken);
         self::assertSame(422, $badPrefix->getStatusCode());
+
+        // Unrecognized query param on config DELETE -> 422 Problem Details (while ?reason=... remains valid)
+        $badDeleteQuery = $harness->request('DELETE', '/api/v1/config/site.settings?foo=bar', $writerToken);
+        self::assertSame(422, $badDeleteQuery->getStatusCode());
+        self::assertSame('application/problem+json', $badDeleteQuery->getHeaderLine('Content-Type'));
     }
 }

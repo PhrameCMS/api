@@ -173,7 +173,9 @@ final readonly class ConfigController
     public function delete(ServerRequestInterface $request): ResponseInterface
     {
         try {
-            $query = $this->queryParser->parse($this->responder->queryParams($request));
+            $queryParams = $this->responder->queryParams($request);
+            unset($queryParams['reason']);
+            $query = $this->queryParser->parse($queryParams);
             $context = $this->responder->createExecutionContext(
                 request: $request,
                 mutating: true,
