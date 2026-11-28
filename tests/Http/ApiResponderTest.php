@@ -20,7 +20,13 @@ use PhrameCms\Core\Schema\ValidationError;
 use PhrameCms\Core\Schema\ValidationResult;
 use PhrameCms\Core\Security\ActorType;
 use PhrameCms\Entity\Exception\EntityException;
+use PhrameCms\Entity\Exception\EntityNotFoundException;
+use PhrameCms\Entity\Exception\EntityReferencedException;
+use PhrameCms\Entity\Exception\InvalidWorkflowTransitionException;
 use PhrameCms\Entity\Exception\SchemaConflictException;
+use PhrameCms\Entity\Exception\UnknownFieldTypeException;
+use PhrameCms\Entity\Model\EntityReferenceUsage;
+use PhrameCms\Entity\Workflow\WorkflowState;
 use PhrameCms\Routing\Exception\HttpException;
 use PhrameCms\Routing\Exception\RouteNotFoundException;
 use PhrameCms\Routing\Http\ProblemDetailsResponder;
@@ -244,5 +250,94 @@ final class ApiResponderTest extends TestCase
         // Also check HttpException(400) direct mapping
         $res400 = $responder->fromThrowable(new HttpException(400, 'Bad input'), $req);
         self::assertSame(400, $res400->getStatusCode());
+    }
+
+    public function testResponderMapsEntityReferencedExceptionTo409AndPreservesOtherEntityExceptionsAs422(): void
+    {
+        $psr17 = new Psr17Factory();
+        $responder = new ApiResponder(
+            $psr17,
+            $psr17,
+            new ProblemDetailsResponder($psr17, $psr17, debug: false),
+        );
+        $request = $psr17->createServerRequest('DELETE', '/api/v1/content/media/image/media_1')
+            ->withHeader('X-Correlation-Id', 'ref-corr-1');
+
+        $referencedException = EntityReferencedException::forTarget(
+            targetId: 'media_1',
+            referenceCount: 2,
+            references: [
+                new EntityReferenceUsage(
+                    sourceId: 'art_1',
+                    sourceEntityType: 'node',
+                    sourceBundle: 'article',
+                    sourceDisplayLabel: 'Hero Article',
+                    sourceState: WorkflowState::Published,
+                    fieldName: 'hero_image',
+                ),
+            ],
+        );
+
+        $res409Ref = $responder->fromThrowable($referencedException, $request);
+        self::assertSame(409, $res409Ref->getStatusCode());
+        self::assertSame('application/problem+json', $res409Ref->getHeaderLine('Content-Type'));
+        self::assertSame('ref-corr-1', $res409Ref->getHeaderLine('X-Correlation-Id'));
+        $refJson = TestApiHarness::decodeJson($res409Ref);
+        self::assertSame('about:blank', $refJson['type']);
+        self::assertSame('Conflict', $refJson['title']);
+        self::assertSame(409, $refJson['status']);
+        self::assertSame($referencedException->getMessage(), $refJson['detail']);
+        self::assertSame('/api/v1/content/media/image/media_1', $refJson['instance']);
+        self::assertArrayNotHasKey('errors', $refJson);
+
+        // EntityReferencedException without sample references also maps to 409
+        $res409RefNoSamples = $responder->fromThrowable(
+            EntityReferencedException::forTarget('media_2', 1),
+            $request,
+        );
+        self::assertSame(409, $res409RefNoSamples->getStatusCode());
+        $refNoSamplesJson = TestApiHarness::decodeJson($res409RefNoSamples);
+        self::assertSame('Conflict', $refNoSamplesJson['title']);
+        self::assertSame('Cannot delete entity "media_2": still referenced by 1 entity(ies).', $refNoSamplesJson['detail']);
+
+        // Existing 409 mappings remain intact
+        $res409AlreadyExists = $responder->fromThrowable(new EntityException('Entity "dup_1" already exists.'), $request);
+        self::assertSame(409, $res409AlreadyExists->getStatusCode());
+        self::assertSame('Conflict', TestApiHarness::decodeJson($res409AlreadyExists)['title']);
+
+        $res409Schema = $responder->fromThrowable(new SchemaConflictException('Schema conflict.'), $request);
+        self::assertSame(409, $res409Schema->getStatusCode());
+        self::assertSame('Conflict', TestApiHarness::decodeJson($res409Schema)['title']);
+
+        // Other EntityException subclasses/cases remain 422 RFC 9457 validation errors
+        $res422Generic = $responder->fromThrowable(new EntityException('Invalid entity state.'), $request);
+        self::assertSame(422, $res422Generic->getStatusCode());
+        $genericJson = TestApiHarness::decodeJson($res422Generic);
+        self::assertSame('https://phramecms.dev/problems/validation-error', $genericJson['type']);
+        self::assertSame('Unprocessable Content', $genericJson['title']);
+        self::assertSame(422, $genericJson['status']);
+        $genericErrors = TestApiHarness::arr($genericJson['errors']);
+        self::assertCount(1, $genericErrors);
+        self::assertSame('Invalid entity state.', TestApiHarness::arr($genericErrors[0])['message']);
+        self::assertSame('entity', TestApiHarness::arr($genericErrors[0])['keyword']);
+
+        $res422UnknownField = $responder->fromThrowable(
+            UnknownFieldTypeException::forType('mystery', availableTypes: ['string']),
+            $request,
+        );
+        self::assertSame(422, $res422UnknownField->getStatusCode());
+        $unknownFieldJson = TestApiHarness::decodeJson($res422UnknownField);
+        self::assertSame('https://phramecms.dev/problems/validation-error', $unknownFieldJson['type']);
+        self::assertSame('Unprocessable Content', $unknownFieldJson['title']);
+        self::assertStringContainsString('mystery', TestApiHarness::str($unknownFieldJson['detail']));
+
+        $res422Transition = $responder->fromThrowable(
+            InvalidWorkflowTransitionException::between(WorkflowState::Archived, WorkflowState::Published),
+            $request,
+        );
+        self::assertSame(422, $res422Transition->getStatusCode());
+
+        $res404NotFound = $responder->fromThrowable(EntityNotFoundException::forId('missing_1'), $request);
+        self::assertSame(404, $res404NotFound->getStatusCode());
     }
 }

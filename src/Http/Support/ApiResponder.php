@@ -18,6 +18,7 @@ use PhrameCms\Core\Schema\ValidationError;
 use PhrameCms\Core\Schema\ValidationResult;
 use PhrameCms\Entity\Exception\EntityException;
 use PhrameCms\Entity\Exception\EntityNotFoundException;
+use PhrameCms\Entity\Exception\EntityReferencedException;
 use PhrameCms\Entity\Exception\InvalidWorkflowTransitionException;
 use PhrameCms\Entity\Exception\SchemaConflictException;
 use PhrameCms\Routing\Exception\HttpException;
@@ -305,7 +306,7 @@ final readonly class ApiResponder
             );
         }
 
-        if ($exception instanceof SchemaConflictException) {
+        if ($exception instanceof SchemaConflictException || $exception instanceof EntityReferencedException) {
             return $this->problemDetailsResponder->respond(
                 new HttpException(409, $exception->getMessage(), previous: $exception),
                 $request,

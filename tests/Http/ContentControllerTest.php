@@ -389,8 +389,17 @@ final class ContentControllerTest extends TestCase
             ],
         ])->getStatusCode());
 
-        // Unforced HTTP DELETE on referenced tag_temp is blocked by referential integrity (422)
-        self::assertSame(422, $harness->request('DELETE', '/api/v1/content/taxonomy/tag/tag_temp', $adminToken)->getStatusCode());
+        // Unforced HTTP DELETE on referenced tag_temp is blocked by referential integrity (409 Conflict)
+        $blockedTagDelete = $harness->request('DELETE', '/api/v1/content/taxonomy/tag/tag_temp', $adminToken);
+        self::assertSame(409, $blockedTagDelete->getStatusCode());
+        self::assertSame('application/problem+json', $blockedTagDelete->getHeaderLine('Content-Type'));
+        $blockedTagJson = TestApiHarness::decodeJson($blockedTagDelete);
+        self::assertSame('about:blank', $blockedTagJson['type']);
+        self::assertSame('Conflict', $blockedTagJson['title']);
+        self::assertSame(409, $blockedTagJson['status']);
+        self::assertSame('/api/v1/content/taxonomy/tag/tag_temp', $blockedTagJson['instance']);
+        self::assertStringContainsString('Cannot delete entity "tag_temp": still referenced by 1 entity(ies).', TestApiHarness::str($blockedTagJson['detail']));
+        self::assertArrayNotHasKey('errors', $blockedTagJson);
 
         // Force-delete tag_temp via OperationBus to produce a dangling reference on art_inc_2
         $harness->operationBus->execute(new OperationRequest(
@@ -936,6 +945,82 @@ final class ContentControllerTest extends TestCase
         self::assertTrue($liveDeleteMeta['deleted']);
 
         self::assertSame(404, $harness->request('GET', '/api/v1/content/node/article/' . $targetId, $adminToken)->getStatusCode());
+    }
+
+    public function testDeleteReferencedEntityReturns409ConflictProblemDetailsWithoutDeleting(): void
+    {
+        $harness = new TestApiHarness();
+        $this->seedContentSchema($harness);
+
+        $adminToken = $harness->issueToken('ref_delete_admin', ['*']);
+
+        self::assertSame(201, $harness->request('POST', '/api/v1/content/profile/author', $adminToken, [
+            'data' => [
+                'type' => 'profile--author',
+                'id' => 'auth_ref',
+                'attributes' => ['display_name' => 'Referenced Author'],
+            ],
+        ])->getStatusCode());
+
+        self::assertSame(201, $harness->request('POST', '/api/v1/content/node/article', $adminToken, [
+            'data' => [
+                'type' => 'node--article',
+                'id' => 'art_ref',
+                'attributes' => ['title' => 'Referencing Article', 'slug' => 'referencing-article'],
+                'relationships' => [
+                    'author' => ['data' => ['type' => 'profile--author', 'id' => 'auth_ref']],
+                ],
+            ],
+        ])->getStatusCode());
+
+        foreach ([
+            '/api/v1/content/profile/author/auth_ref',
+            '/api/v1/content/profile/author/auth_ref?dry_run=true',
+        ] as $deleteUri) {
+            $conflict = $harness->request(
+                'DELETE',
+                $deleteUri,
+                $adminToken,
+                null,
+                ['X-Correlation-Id' => 'corr-ref-conflict'],
+            );
+            self::assertSame(409, $conflict->getStatusCode());
+            self::assertSame('application/problem+json', $conflict->getHeaderLine('Content-Type'));
+            self::assertSame('corr-ref-conflict', $conflict->getHeaderLine('X-Correlation-Id'));
+
+            $problem = TestApiHarness::decodeJson($conflict);
+            self::assertSame('about:blank', $problem['type']);
+            self::assertSame('Conflict', $problem['title']);
+            self::assertSame(409, $problem['status']);
+            self::assertSame('/api/v1/content/profile/author/auth_ref', $problem['instance']);
+            self::assertArrayNotHasKey('errors', $problem);
+
+            $detail = TestApiHarness::str($problem['detail']);
+            self::assertStringContainsString('Cannot delete entity "auth_ref": still referenced by 1 entity(ies).', $detail);
+            self::assertStringContainsString('art_ref', $detail);
+            self::assertStringContainsString('author', $detail);
+        }
+
+        // Entity remains intact after blocked delete attempts
+        $stillPresent = $harness->request('GET', '/api/v1/content/profile/author/auth_ref', $adminToken);
+        self::assertSame(200, $stillPresent->getStatusCode());
+
+        // Clearing the reference allows DELETE to succeed
+        $clearRef = $harness->request('PATCH', '/api/v1/content/node/article/art_ref', $adminToken, [
+            'data' => [
+                'type' => 'node--article',
+                'id' => 'art_ref',
+                'relationships' => [
+                    'author' => ['data' => null],
+                ],
+            ],
+        ]);
+        self::assertSame(200, $clearRef->getStatusCode());
+
+        $deleteAfterUnlink = $harness->request('DELETE', '/api/v1/content/profile/author/auth_ref', $adminToken);
+        self::assertSame(200, $deleteAfterUnlink->getStatusCode());
+        self::assertTrue(TestApiHarness::arr(TestApiHarness::decodeJson($deleteAfterUnlink)['meta'])['deleted']);
+        self::assertSame(404, $harness->request('GET', '/api/v1/content/profile/author/auth_ref', $adminToken)->getStatusCode());
     }
 
     private function assertScopedNotFoundResponse(ResponseInterface $response, string $forbiddenLeakNeedle): void
