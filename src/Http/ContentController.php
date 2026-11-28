@@ -255,6 +255,8 @@ final readonly class ContentController
 
             $input = [
                 'id' => $id,
+                'entity_type' => $entityType,
+                'bundle' => $bundle,
                 'fields' => $parsed['fields'],
             ];
 
@@ -300,13 +302,17 @@ final readonly class ContentController
                 mutating: true,
                 dryRun: $query->dryRun,
             );
-            $this->responder->requireRouteParam($request, 'entity_type');
-            $this->responder->requireRouteParam($request, 'bundle');
+            $entityType = $this->responder->requireRouteParam($request, 'entity_type');
+            $bundle = $this->responder->requireRouteParam($request, 'bundle');
             $id = $this->responder->requireRouteParam($request, 'id');
 
             $result = $this->operationBus->execute(new OperationRequest(
                 operation: 'entity.delete',
-                input: ['id' => $id],
+                input: [
+                    'id' => $id,
+                    'entity_type' => $entityType,
+                    'bundle' => $bundle,
+                ],
                 context: $context,
             ));
 
@@ -416,6 +422,8 @@ final readonly class ContentController
 
             $input = [
                 'id' => $id,
+                'entity_type' => $entityType,
+                'bundle' => $bundle,
                 'state' => $parsed['state'],
             ];
 

@@ -9,6 +9,7 @@ use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\OperationRequest;
 use PhrameCms\Core\Security\ActorType;
 use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\ResponseInterface;
 
 final class ContentControllerTest extends TestCase
 {
@@ -388,8 +389,15 @@ final class ContentControllerTest extends TestCase
             ],
         ])->getStatusCode());
 
-        // Delete tag_temp to produce a dangling reference on art_inc_2
-        self::assertSame(200, $harness->request('DELETE', '/api/v1/content/taxonomy/tag/tag_temp', $adminToken)->getStatusCode());
+        // Unforced HTTP DELETE on referenced tag_temp is blocked by referential integrity (422)
+        self::assertSame(422, $harness->request('DELETE', '/api/v1/content/taxonomy/tag/tag_temp', $adminToken)->getStatusCode());
+
+        // Force-delete tag_temp via OperationBus to produce a dangling reference on art_inc_2
+        $harness->operationBus->execute(new OperationRequest(
+            operation: 'entity.delete',
+            input: ['id' => 'tag_temp', 'force' => true],
+            context: $this->adminContext('force-delete-dangling-ref'),
+        ));
 
         // 1. Actor WITHOUT permission on profile.author MUST get 403 Problem Details (no leak!)
         $forbiddenGet = $harness->request(
@@ -687,6 +695,278 @@ final class ContentControllerTest extends TestCase
         self::assertSame(200, $transitionRes->getStatusCode());
         $transitionData = TestApiHarness::arr(TestApiHarness::decodeJson($transitionRes)['data']);
         self::assertSame('Notes on Engine (published)', TestApiHarness::arr($transitionData['meta'])['displayLabel']);
+    }
+
+    public function testMutationEndpointsReturn404WithZeroMutationOnEntityTypeOrBundleMismatch(): void
+    {
+        $harness = new TestApiHarness();
+        $this->seedContentSchema($harness);
+        $this->seedAlternativeScopeBundles($harness);
+
+        $adminToken = $harness->issueToken('scope_admin', ['*']);
+        $targetId = 'item_scope_1';
+
+        $createRes = $harness->request('POST', '/api/v1/content/node/article', $adminToken, [
+            'data' => [
+                'type' => 'node--article',
+                'id' => $targetId,
+                'attributes' => [
+                    'title' => 'Scoped Original',
+                    'slug' => 'scoped-original',
+                ],
+            ],
+        ]);
+        self::assertSame(201, $createRes->getStatusCode());
+
+        $mismatchedRoutes = [
+            'wrong_bundle' => [
+                'base' => '/api/v1/content/node/page/' . $targetId,
+                'jsonApiType' => 'node--page',
+                'leakNeedle' => 'article',
+            ],
+            'wrong_entity_type' => [
+                'base' => '/api/v1/content/media/article/' . $targetId,
+                'jsonApiType' => 'media--article',
+                'leakNeedle' => 'node',
+            ],
+        ];
+
+        foreach ($mismatchedRoutes as $route) {
+            $base = $route['base'];
+            $jsonApiType = $route['jsonApiType'];
+            $leakNeedle = $route['leakNeedle'];
+
+            // PATCH live & ?dry_run=true with flat and JSON:API payloads
+            foreach ([$base, $base . '?dry_run=true'] as $patchUrl) {
+                $flatPatch = $harness->request('PATCH', $patchUrl, $adminToken, [
+                    'fields' => ['title' => 'Hijacked Title'],
+                    'log_message' => 'Should fail scope check',
+                ]);
+                $this->assertScopedNotFoundResponse($flatPatch, $leakNeedle);
+
+                $jsonApiPatch = $harness->request('PATCH', $patchUrl, $adminToken, [
+                    'data' => [
+                        'type' => $jsonApiType,
+                        'id' => $targetId,
+                        'attributes' => ['title' => 'Hijacked JSON:API Title'],
+                    ],
+                ]);
+                $this->assertScopedNotFoundResponse($jsonApiPatch, $leakNeedle);
+            }
+
+            // POST .../transitions live & ?dry_run=true with flat and JSON:API payloads
+            foreach ([$base . '/transitions', $base . '/transitions?dry_run=true'] as $transitionUrl) {
+                $flatTransition = $harness->request('POST', $transitionUrl, $adminToken, [
+                    'state' => 'published',
+                    'log_message' => 'Should fail scope check',
+                ]);
+                $this->assertScopedNotFoundResponse($flatTransition, $leakNeedle);
+
+                $jsonApiTransition = $harness->request('POST', $transitionUrl, $adminToken, [
+                    'data' => [
+                        'type' => $jsonApiType,
+                        'id' => $targetId,
+                        'attributes' => ['state' => 'in_review'],
+                    ],
+                ]);
+                $this->assertScopedNotFoundResponse($jsonApiTransition, $leakNeedle);
+            }
+
+            // DELETE live & ?dry_run=true
+            foreach ([$base, $base . '?dry_run=true'] as $deleteUrl) {
+                $deleteRes = $harness->request('DELETE', $deleteUrl, $adminToken);
+                $this->assertScopedNotFoundResponse($deleteRes, $leakNeedle);
+            }
+        }
+
+        // Verify zero state mutation and zero extra revisions on the target entity
+        $getRes = $harness->request('GET', '/api/v1/content/node/article/' . $targetId, $adminToken);
+        self::assertSame(200, $getRes->getStatusCode());
+        $attrs = TestApiHarness::arr(TestApiHarness::arr(TestApiHarness::decodeJson($getRes)['data'])['attributes']);
+        self::assertSame('Scoped Original', $attrs['title']);
+        self::assertSame('scoped-original', $attrs['slug']);
+        self::assertSame('draft', $attrs['state']);
+
+        $revisionsRes = $harness->request('GET', '/api/v1/content/node/article/' . $targetId . '/revisions', $adminToken);
+        self::assertSame(200, $revisionsRes->getStatusCode());
+        $revisionsJson = TestApiHarness::decodeJson($revisionsRes);
+        self::assertSame(1, TestApiHarness::arr($revisionsJson['meta'])['count']);
+        self::assertCount(1, TestApiHarness::arr($revisionsJson['data']));
+    }
+
+    public function testWriteOnlyActorsWithoutReadPermissionSucceedOnMatchingMutationUrls(): void
+    {
+        $harness = new TestApiHarness();
+        $this->seedContentSchema($harness);
+        $this->seedAlternativeScopeBundles($harness);
+
+        $adminToken = $harness->issueToken('scope_admin', ['*']);
+        $targetId = 'item_write_only_1';
+
+        self::assertSame(201, $harness->request('POST', '/api/v1/content/node/article', $adminToken, [
+            'data' => [
+                'type' => 'node--article',
+                'id' => $targetId,
+                'attributes' => [
+                    'title' => 'Write Only Initial',
+                    'slug' => 'write-only-initial',
+                ],
+            ],
+        ])->getStatusCode());
+
+        $updateOnlyToken = $harness->issueToken('update_only', ['entity.node.article.update']);
+        $publishOnlyToken = $harness->issueToken('publish_only', ['entity.node.article.publish']);
+        $deleteOnlyToken = $harness->issueToken('delete_only', ['entity.node.article.delete']);
+
+        // Confirm none of the write-only tokens hold .read permission
+        foreach ([$updateOnlyToken, $publishOnlyToken, $deleteOnlyToken] as $token) {
+            $deniedGet = $harness->request('GET', '/api/v1/content/node/article/' . $targetId, $token);
+            self::assertSame(403, $deniedGet->getStatusCode());
+            self::assertSame('application/problem+json', $deniedGet->getHeaderLine('Content-Type'));
+        }
+
+        // Confirm mismatched URLs return 404 (not 403 or 200) for write-only actors without leaking existence
+        $this->assertScopedNotFoundResponse(
+            $harness->request('PATCH', '/api/v1/content/node/page/' . $targetId, $updateOnlyToken, [
+                'fields' => ['title' => 'Should Not Update'],
+            ]),
+            'article',
+        );
+        $this->assertScopedNotFoundResponse(
+            $harness->request('PATCH', '/api/v1/content/media/article/' . $targetId . '?dry_run=true', $updateOnlyToken, [
+                'fields' => ['title' => 'Should Not Update'],
+            ]),
+            'node',
+        );
+        $this->assertScopedNotFoundResponse(
+            $harness->request('POST', '/api/v1/content/node/page/' . $targetId . '/transitions', $publishOnlyToken, [
+                'state' => 'published',
+            ]),
+            'article',
+        );
+        $this->assertScopedNotFoundResponse(
+            $harness->request('DELETE', '/api/v1/content/media/article/' . $targetId, $deleteOnlyToken),
+            'node',
+        );
+
+        // 1. Update-only actor: dry-run PATCH, live PATCH, dry-run transition to in_review, live transition to in_review
+        $dryPatch = $harness->request('PATCH', '/api/v1/content/node/article/' . $targetId . '?dry_run=true', $updateOnlyToken, [
+            'fields' => ['title' => 'Write Only Dry'],
+        ]);
+        self::assertSame(200, $dryPatch->getStatusCode());
+        self::assertTrue(TestApiHarness::arr(TestApiHarness::decodeJson($dryPatch)['meta'])['dryRun']);
+
+        $livePatch = $harness->request('PATCH', '/api/v1/content/node/article/' . $targetId, $updateOnlyToken, [
+            'fields' => ['title' => 'Write Only Updated'],
+        ]);
+        self::assertSame(200, $livePatch->getStatusCode());
+        $livePatchJson = TestApiHarness::decodeJson($livePatch);
+        self::assertFalse(TestApiHarness::arr($livePatchJson['meta'])['dryRun']);
+        self::assertSame('Write Only Updated', TestApiHarness::arr(TestApiHarness::arr($livePatchJson['data'])['attributes'])['title']);
+
+        $dryReview = $harness->request('POST', '/api/v1/content/node/article/' . $targetId . '/transitions?dry_run=true', $updateOnlyToken, [
+            'state' => 'in_review',
+        ]);
+        self::assertSame(200, $dryReview->getStatusCode());
+        self::assertTrue(TestApiHarness::arr(TestApiHarness::decodeJson($dryReview)['meta'])['dryRun']);
+
+        $liveReview = $harness->request('POST', '/api/v1/content/node/article/' . $targetId . '/transitions', $updateOnlyToken, [
+            'state' => 'in_review',
+        ]);
+        self::assertSame(200, $liveReview->getStatusCode());
+        self::assertSame('in_review', TestApiHarness::arr(TestApiHarness::arr(TestApiHarness::decodeJson($liveReview)['data'])['attributes'])['state']);
+
+        // 2. Publish-only actor: dry-run & live transition to published
+        $dryPublish = $harness->request('POST', '/api/v1/content/node/article/' . $targetId . '/transitions?dry_run=true', $publishOnlyToken, [
+            'state' => 'published',
+        ]);
+        self::assertSame(200, $dryPublish->getStatusCode());
+        self::assertTrue(TestApiHarness::arr(TestApiHarness::decodeJson($dryPublish)['meta'])['dryRun']);
+
+        $livePublish = $harness->request('POST', '/api/v1/content/node/article/' . $targetId . '/transitions', $publishOnlyToken, [
+            'state' => 'published',
+        ]);
+        self::assertSame(200, $livePublish->getStatusCode());
+        $livePublishJson = TestApiHarness::decodeJson($livePublish);
+        self::assertFalse(TestApiHarness::arr($livePublishJson['meta'])['dryRun']);
+        self::assertSame('published', TestApiHarness::arr(TestApiHarness::arr($livePublishJson['data'])['attributes'])['state']);
+
+        // 3. Delete-only actor: dry-run & live DELETE
+        $dryDelete = $harness->request('DELETE', '/api/v1/content/node/article/' . $targetId . '?dry_run=true', $deleteOnlyToken);
+        self::assertSame(200, $dryDelete->getStatusCode());
+        $dryDeleteMeta = TestApiHarness::arr(TestApiHarness::decodeJson($dryDelete)['meta']);
+        self::assertTrue($dryDeleteMeta['dryRun']);
+        self::assertFalse($dryDeleteMeta['deleted']);
+
+        $liveDelete = $harness->request('DELETE', '/api/v1/content/node/article/' . $targetId, $deleteOnlyToken);
+        self::assertSame(200, $liveDelete->getStatusCode());
+        $liveDeleteMeta = TestApiHarness::arr(TestApiHarness::decodeJson($liveDelete)['meta']);
+        self::assertFalse($liveDeleteMeta['dryRun']);
+        self::assertTrue($liveDeleteMeta['deleted']);
+
+        self::assertSame(404, $harness->request('GET', '/api/v1/content/node/article/' . $targetId, $adminToken)->getStatusCode());
+    }
+
+    private function assertScopedNotFoundResponse(ResponseInterface $response, string $forbiddenLeakNeedle): void
+    {
+        self::assertSame(404, $response->getStatusCode());
+        self::assertSame('application/problem+json', $response->getHeaderLine('Content-Type'));
+        $json = TestApiHarness::decodeJson($response);
+        self::assertSame('https://phramecms.dev/problems/not-found', $json['type']);
+        self::assertSame('Not Found', $json['title']);
+        self::assertSame(404, $json['status']);
+        $detail = TestApiHarness::str($json['detail']);
+        self::assertStringNotContainsString($forbiddenLeakNeedle, $detail);
+    }
+
+    private function seedAlternativeScopeBundles(TestApiHarness $harness): void
+    {
+        $ctx = $this->adminContext('seed-alt-scope-bundles');
+        $ops = [
+            ['bundle.create', ['entity_type' => 'node', 'id' => 'page', 'label' => 'Page', 'default_state' => 'draft']],
+            ['field_instance.attach', ['entity_type' => 'node', 'bundle' => 'page', 'field_name' => 'title', 'label' => 'Title', 'required' => true]],
+
+            ['entity_type.create', ['id' => 'media', 'label' => 'Media']],
+            ['bundle.create', ['entity_type' => 'media', 'id' => 'article', 'label' => 'Media Article', 'default_state' => 'draft']],
+            ['field_storage.create', ['entity_type' => 'media', 'name' => 'title', 'type' => 'string']],
+            ['field_instance.attach', ['entity_type' => 'media', 'bundle' => 'article', 'field_name' => 'title', 'label' => 'Title', 'required' => true]],
+        ];
+
+        foreach ($ops as [$op, $input]) {
+            $harness->operationBus->execute(new OperationRequest($op, $input, $ctx));
+        }
+    }
+
+    private function adminContext(string $correlationId): ExecutionContext
+    {
+        $systemActor = new class implements ActorInterface {
+            public function id(): string
+            {
+                return 'system_seed';
+            }
+
+            public function type(): ActorType
+            {
+                return ActorType::Agent;
+            }
+
+            public function scopes(): array
+            {
+                return ['*'];
+            }
+
+            public function onBehalfOf(): ?string
+            {
+                return null;
+            }
+
+            public function sessionId(): ?string
+            {
+                return null;
+            }
+        };
+
+        return new ExecutionContext($systemActor, $correlationId);
     }
 
     private function seedContentSchema(TestApiHarness $harness): void
