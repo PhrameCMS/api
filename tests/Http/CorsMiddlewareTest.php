@@ -11,6 +11,7 @@ use PhrameCms\Api\Config\CorsConfigSchemaProvider;
 use PhrameCms\Api\Http\CorsMiddleware;
 use PhrameCms\Config\ConfigManager;
 use PhrameCms\Config\ConfigModule;
+use PhrameCms\Config\Contract\ConfigStorageInterface;
 use PhrameCms\Config\Exception\ConfigValidationException;
 use PhrameCms\Core\Contract\ActorInterface;
 use PhrameCms\Core\Kernel;
@@ -273,8 +274,10 @@ final class CorsMiddlewareTest extends TestCase
         // 4. Invalid stored api.cors ('*' + allow_credentials: true) fails closed at runtime
         $harness = new TestApiHarness();
         $configManager = $harness->kernel->container()->get(ConfigManager::class);
+        $configStorage = $harness->kernel->container()->get(ConfigStorageInterface::class);
         self::assertInstanceOf(ConfigManager::class, $configManager);
-        $configManager->set('api.cors', ['allowed_origins' => ['*'], 'allow_credentials' => true]);
+        self::assertInstanceOf(ConfigStorageInterface::class, $configStorage);
+        $configStorage->write('api.cors', ['allowed_origins' => ['*'], 'allow_credentials' => true]);
 
         $dynamicMiddleware = new CorsMiddleware($psr17, $configManager);
         $failClosedRes = $dynamicMiddleware->process(
