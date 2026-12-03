@@ -561,6 +561,7 @@ final readonly class OpenApiGenerator implements OpenApiGeneratorInterface
                         '401' => $this->problemResponse('Authentication required'),
                         '403' => $this->problemResponse('Insufficient permissions'),
                         '404' => $this->problemResponse('Entity not found'),
+                        '409' => $this->problemResponse('Entity is still referenced by another entity'),
                         '422' => $this->problemResponse('Invalid query parameters'),
                     ],
                 ],
