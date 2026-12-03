@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace PhrameCms\Api\Tests\Http;
 
+use InvalidArgumentException;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use PhrameCms\Api\Document\JsonApiDocument;
 use PhrameCms\Api\Document\ResourceObject;
 use PhrameCms\Api\Http\ContentController;
 use PhrameCms\Api\Http\Support\ApiResponder;
 use PhrameCms\Api\Http\Support\EntityHydrator;
+use PhrameCms\Api\Http\Support\VaryHeader;
 use PhrameCms\Api\Query\QueryParser;
 use PhrameCms\Api\Serializer\ResourceSerializer;
 use PhrameCms\Config\Exception\ConfigException;
@@ -339,5 +341,98 @@ final class ApiResponderTest extends TestCase
 
         $res404NotFound = $responder->fromThrowable(EntityNotFoundException::forId('missing_1'), $request);
         self::assertSame(404, $res404NotFound->getStatusCode());
+    }
+
+    public function testAnonymousDetectionCacheableJsonApiAndVaryHeaderMerge(): void
+    {
+        $psr17 = new Psr17Factory();
+        $responder = new ApiResponder($psr17, $psr17, new ProblemDetailsResponder($psr17, $psr17), publicCacheMaxAge: 120);
+
+        $baseReq = $psr17->createServerRequest('GET', '/api/v1/content/content/article')
+            ->withHeader('X-Correlation-Id', 'cache-corr-1');
+        self::assertFalse($responder->isAnonymousRequest($baseReq));
+        self::assertFalse($responder->isAnonymousRequest($baseReq->withAttribute(ApiResponder::ANONYMOUS_ATTRIBUTE, false)));
+        self::assertFalse($responder->isAnonymousRequest($baseReq->withAttribute(ApiResponder::ANONYMOUS_ATTRIBUTE, 'true')));
+
+        $anonReq = $baseReq->withAttribute(ApiResponder::ANONYMOUS_ATTRIBUTE, true);
+        self::assertTrue($responder->isAnonymousRequest($anonReq));
+
+        $doc = new JsonApiDocument(new ResourceObject('content--article', 'art_1', ['title' => 'Hello']));
+
+        // Authenticated request gets Cache-Control: private, no-store, Vary, and NO ETag
+        $authRes = $responder->cacheableJsonApi($doc, $baseReq);
+        self::assertSame(200, $authRes->getStatusCode());
+        self::assertSame('private, no-store', $authRes->getHeaderLine('Cache-Control'));
+        self::assertSame('Authorization, Accept', $authRes->getHeaderLine('Vary'));
+        self::assertSame('', $authRes->getHeaderLine('ETag'));
+
+        // Anonymous request gets ETag, public max-age=120, Vary, and preserves custom headers
+        $anonRes = $responder->cacheableJsonApi($doc, $anonReq, 200, [
+            'X-Custom' => 'kept',
+            'ETag' => '"ignored-override"',
+            'Cache-Control' => 'ignored-override',
+            'Content-Type' => 'text/plain',
+        ]);
+        self::assertSame(200, $anonRes->getStatusCode());
+        self::assertSame('application/vnd.api+json', $anonRes->getHeaderLine('Content-Type'));
+        self::assertSame('public, max-age=120', $anonRes->getHeaderLine('Cache-Control'));
+        self::assertSame('Authorization, Accept', $anonRes->getHeaderLine('Vary'));
+        self::assertSame('kept', $anonRes->getHeaderLine('X-Custom'));
+        self::assertSame('cache-corr-1', $anonRes->getHeaderLine('X-Correlation-Id'));
+        $etag = $anonRes->getHeaderLine('ETag');
+        self::assertMatchesRegularExpression('/\A"[0-9a-f]{64}"\z/', $etag);
+
+        // Per-call maxAge override works
+        $customAgeRes = $responder->cacheableJsonApi($doc, $anonReq, 200, [], publicMaxAge: 0);
+        self::assertSame('public, max-age=0', $customAgeRes->getHeaderLine('Cache-Control'));
+
+        // If-None-Match: exact, weak, comma-list, and wildcard -> 304 Not Modified with empty body
+        foreach ([
+            $etag,
+            'W/' . $etag,
+            '"other", ' . $etag . ', "another"',
+            '*',
+        ] as $inm) {
+            $res304 = $responder->cacheableJsonApi(
+                $doc,
+                $anonReq->withHeader('If-None-Match', $inm),
+                200,
+                ['X-Custom' => 'kept-304', 'Content-Type' => 'text/plain'],
+            );
+            self::assertSame(304, $res304->getStatusCode(), sprintf('Expected 304 for If-None-Match: %s', $inm));
+            self::assertSame('', (string) $res304->getBody());
+            self::assertSame($etag, $res304->getHeaderLine('ETag'));
+            self::assertSame('public, max-age=120', $res304->getHeaderLine('Cache-Control'));
+            self::assertSame('Authorization, Accept', $res304->getHeaderLine('Vary'));
+            self::assertSame('kept-304', $res304->getHeaderLine('X-Custom'));
+            self::assertSame('cache-corr-1', $res304->getHeaderLine('X-Correlation-Id'));
+        }
+
+        // Non-matching If-None-Match -> 200 OK
+        $missRes = $responder->cacheableJsonApi($doc, $anonReq->withHeader('If-None-Match', '"different", '));
+        self::assertSame(200, $missRes->getStatusCode());
+
+        // VaryHeader::merge deduplicates case-insensitively and preserves order
+        $varyBase = $psr17->createResponse(200)->withHeader('Vary', 'Authorization, Accept');
+        $varyMerged = VaryHeader::merge($varyBase, ['accept', 'Origin', '  ', 'origin']);
+        self::assertSame('Authorization, Accept, Origin', $varyMerged->getHeaderLine('Vary'));
+
+        $varyEmpty = VaryHeader::merge($psr17->createResponse(200), ['  ']);
+        self::assertSame('', $varyEmpty->getHeaderLine('Vary'));
+
+        // Negative maxAge throws InvalidArgumentException
+        try {
+            new ApiResponder($psr17, $psr17, new ProblemDetailsResponder($psr17, $psr17), publicCacheMaxAge: -1);
+            self::fail('Expected InvalidArgumentException for negative constructor max-age.');
+        } catch (InvalidArgumentException $e) {
+            self::assertStringContainsString('-1', $e->getMessage());
+        }
+
+        try {
+            $responder->cacheableJsonApi($doc, $anonReq, 200, [], publicMaxAge: -5);
+            self::fail('Expected InvalidArgumentException for negative per-call max-age.');
+        } catch (InvalidArgumentException $e) {
+            self::assertStringContainsString('-5', $e->getMessage());
+        }
     }
 }

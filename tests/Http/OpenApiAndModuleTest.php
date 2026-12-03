@@ -66,7 +66,7 @@ final class OpenApiAndModuleTest extends TestCase
         self::assertInstanceOf(RouteCollection::class, $routeCollection);
         self::assertInstanceOf(Psr17Factory::class, $psr17);
 
-        self::assertCount(16, $routeCollection->all());
+        self::assertCount(27, $routeCollection->all());
         self::assertTrue($routeCollection->has('api.openapi'));
         self::assertTrue($routeCollection->has('api.content.list'));
         self::assertTrue($routeCollection->has('api.content.create'));
@@ -83,6 +83,16 @@ final class OpenApiAndModuleTest extends TestCase
         self::assertTrue($routeCollection->has('api.schema.index'));
         self::assertTrue($routeCollection->has('api.schema.entity_type'));
         self::assertTrue($routeCollection->has('api.schema.bundle'));
+
+        foreach ($routeCollection->all() as $route) {
+            if ($route->name === 'api.content.list' || $route->name === 'api.content.get') {
+                self::assertSame(['optional_auth' => true], $route->meta);
+            } elseif ($route->name === 'api.openapi') {
+                self::assertSame(['public' => true], $route->meta);
+            } else {
+                self::assertSame([], $route->meta, sprintf('Route "%s" must require strict Bearer auth.', $route->name));
+            }
+        }
 
         $response = $httpKernel->handle($psr17->createServerRequest('GET', '/api/v1/openapi.json'));
         self::assertSame(200, $response->getStatusCode());

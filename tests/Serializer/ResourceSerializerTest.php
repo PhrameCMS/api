@@ -9,8 +9,14 @@ use PhrameCms\Api\Contract\ResourceSerializerInterface;
 use PhrameCms\Api\Document\ResourceObject;
 use PhrameCms\Api\Query\ApiQuery;
 use PhrameCms\Api\Serializer\ResourceSerializer;
+use PhrameCms\Api\Tests\Http\TestApiHarness;
+use PhrameCms\Entity\Contract\EntitySchemaRegistryInterface;
 use PhrameCms\Entity\Model\EntityPage;
 use PhrameCms\Entity\Model\EntityRecord;
+use PhrameCms\Entity\Schema\BundleDefinition;
+use PhrameCms\Entity\Schema\EntityTypeDefinition;
+use PhrameCms\Entity\Schema\FieldInstanceDefinition;
+use PhrameCms\Entity\Schema\FieldStorageDefinition;
 use PhrameCms\Entity\Workflow\WorkflowState;
 use PHPUnit\Framework\TestCase;
 
@@ -212,6 +218,80 @@ final class ResourceSerializerTest extends TestCase
         self::assertArrayNotHasKey('next', $emptyDoc->links);
         self::assertIsString($emptyDoc->links['last']);
         self::assertStringContainsString('page%5Boffset%5D=0', $emptyDoc->links['last']);
+    }
+
+    public function testPublicViewRedactsActorFieldsAndApiVisibleFalseFields(): void
+    {
+        $harness = new TestApiHarness();
+        $registry = $harness->kernel->container()->get(EntitySchemaRegistryInterface::class);
+        self::assertInstanceOf(EntitySchemaRegistryInterface::class, $registry);
+
+        $registry->saveEntityType(new EntityTypeDefinition('content', 'Content'));
+        $registry->saveBundle(new BundleDefinition('content', 'article', 'Article'));
+        $registry->saveFieldStorage(new FieldStorageDefinition('content', 'title', 'string'));
+        $registry->saveFieldStorage(new FieldStorageDefinition('content', 'secret_notes', 'string'));
+        $registry->saveFieldInstance(new FieldInstanceDefinition('content', 'article', 'title', 'Title', apiVisible: true));
+        $registry->saveFieldInstance(new FieldInstanceDefinition('content', 'article', 'secret_notes', 'Secret Notes', apiVisible: false));
+
+        $serializer = new ResourceSerializer($registry);
+
+        $entity = new EntityRecord(
+            id: 'ent_pub',
+            entityType: 'content',
+            bundle: 'article',
+            revisionId: 'rev_2',
+            state: WorkflowState::Published,
+            fields: [
+                'title' => 'Public Title',
+                'secret_notes' => 'Top Secret',
+            ],
+            createdAt: new DateTimeImmutable('2026-11-23T12:00:00+00:00'),
+            updatedAt: new DateTimeImmutable('2026-11-23T12:30:00+00:00'),
+            createdBy: 'usr_admin',
+            updatedBy: 'usr_editor',
+        );
+
+        // Authenticated view keeps createdBy/updatedBy, but strips apiVisible: false
+        $authResource = $serializer->serializeEntity($entity);
+        self::assertSame([
+            'title' => 'Public Title',
+            'state' => 'published',
+            'createdAt' => '2026-11-23T12:00:00+00:00',
+            'updatedAt' => '2026-11-23T12:30:00+00:00',
+            'createdBy' => 'usr_admin',
+            'updatedBy' => 'usr_editor',
+        ], $authResource->attributes);
+
+        // Public view strips createdBy, updatedBy, and apiVisible: false
+        $publicResource = $serializer->serializeEntity($entity, publicView: true);
+        self::assertSame([
+            'title' => 'Public Title',
+            'state' => 'published',
+            'createdAt' => '2026-11-23T12:00:00+00:00',
+            'updatedAt' => '2026-11-23T12:30:00+00:00',
+        ], $publicResource->attributes);
+
+        // Sparse fieldsets cannot revive stripped fields
+        $sparsePublic = $serializer->serializeEntity(
+            $entity,
+            ['title', 'secret_notes', 'createdBy', 'updatedBy'],
+            publicView: true,
+        );
+        self::assertSame(['title' => 'Public Title'], $sparsePublic->attributes);
+
+        // Collection respects publicView and caches hidden fields per bundle
+        $page = new EntityPage(items: [$entity], total: 1, limit: 10, offset: 0);
+        $collection = $serializer->serializeCollection(
+            $page,
+            '/api/v1/content/content/article',
+            new ApiQuery(limit: 10, offset: 0),
+            publicView: true,
+        );
+        self::assertIsArray($collection->data);
+        self::assertCount(1, $collection->data);
+        self::assertArrayNotHasKey('createdBy', $collection->data[0]->attributes);
+        self::assertArrayNotHasKey('updatedBy', $collection->data[0]->attributes);
+        self::assertArrayNotHasKey('secret_notes', $collection->data[0]->attributes);
     }
 
     private function makeRecord(string $id, string $title, string $slug): EntityRecord

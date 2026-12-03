@@ -9,34 +9,24 @@ use PhrameCms\Api\Contract\ResourceSerializerInterface;
 use PhrameCms\Api\Document\JsonApiDocument;
 use PhrameCms\Api\Document\ResourceObject;
 use PhrameCms\Api\Query\ApiQuery;
+use PhrameCms\Entity\Contract\EntitySchemaRegistryInterface;
 use PhrameCms\Entity\Model\EntityPage;
 use PhrameCms\Entity\Model\EntityRecord;
 
 final readonly class ResourceSerializer implements ResourceSerializerInterface
 {
-    public function serializeEntity(EntityRecord $entity, array $sparseFields = []): ResourceObject
-    {
-        $attributes = array_merge($entity->fields, [
-            'state' => $entity->state->value,
-            'createdAt' => $entity->createdAt->format(DateTimeInterface::ATOM),
-            'updatedAt' => $entity->updatedAt->format(DateTimeInterface::ATOM),
-            'createdBy' => $entity->createdBy,
-            'updatedBy' => $entity->updatedBy,
-        ]);
+    public function __construct(
+        private ?EntitySchemaRegistryInterface $schemaRegistry = null,
+    ) {}
 
-        if ($sparseFields !== []) {
-            $attributes = array_intersect_key($attributes, array_flip($sparseFields));
-        }
+    public function serializeEntity(
+        EntityRecord $entity,
+        array $sparseFields = [],
+        bool $publicView = false,
+    ): ResourceObject {
+        $hiddenFields = $this->resolveHiddenFields($entity->entityType, $entity->bundle);
 
-        return new ResourceObject(
-            type: sprintf('%s--%s', $entity->entityType, $entity->bundle),
-            id: $entity->id,
-            attributes: $attributes,
-            meta: [
-                'revisionId' => $entity->revisionId,
-                'displayLabel' => $entity->displayLabel(),
-            ],
-        );
+        return $this->serializeEntityWithHiddenFields($entity, $sparseFields, $publicView, $hiddenFields);
     }
 
     public function serializeCollection(
@@ -44,12 +34,25 @@ final readonly class ResourceSerializer implements ResourceSerializerInterface
         string $basePath,
         ApiQuery $query,
         array $included = [],
+        bool $publicView = false,
     ): JsonApiDocument {
         $items = [];
+        /** @var array<string, array<string, true>> $hiddenFieldsCache */
+        $hiddenFieldsCache = [];
 
         foreach ($page->items as $entity) {
+            $bundleKey = $entity->entityType . '.' . $entity->bundle;
+            if (!array_key_exists($bundleKey, $hiddenFieldsCache)) {
+                $hiddenFieldsCache[$bundleKey] = $this->resolveHiddenFields($entity->entityType, $entity->bundle);
+            }
+
             $sparseFields = $this->resolveSparseFields($entity, $query);
-            $items[] = $this->serializeEntity($entity, $sparseFields);
+            $items[] = $this->serializeEntityWithHiddenFields(
+                $entity,
+                $sparseFields,
+                $publicView,
+                $hiddenFieldsCache[$bundleKey],
+            );
         }
 
         $lastOffset = $page->total > 0
@@ -81,6 +84,67 @@ final readonly class ResourceSerializer implements ResourceSerializerInterface
             ],
             links: $links,
         );
+    }
+
+    /**
+     * @param list<string> $sparseFields
+     * @param array<string, true> $hiddenFields
+     */
+    private function serializeEntityWithHiddenFields(
+        EntityRecord $entity,
+        array $sparseFields,
+        bool $publicView,
+        array $hiddenFields,
+    ): ResourceObject {
+        $fields = $hiddenFields !== []
+            ? array_diff_key($entity->fields, $hiddenFields)
+            : $entity->fields;
+
+        $systemAttributes = [
+            'state' => $entity->state->value,
+            'createdAt' => $entity->createdAt->format(DateTimeInterface::ATOM),
+            'updatedAt' => $entity->updatedAt->format(DateTimeInterface::ATOM),
+        ];
+
+        if (!$publicView) {
+            $systemAttributes['createdBy'] = $entity->createdBy;
+            $systemAttributes['updatedBy'] = $entity->updatedBy;
+        }
+
+        $attributes = array_merge($fields, $systemAttributes);
+
+        if ($sparseFields !== []) {
+            $attributes = array_intersect_key($attributes, array_flip($sparseFields));
+        }
+
+        return new ResourceObject(
+            type: sprintf('%s--%s', $entity->entityType, $entity->bundle),
+            id: $entity->id,
+            attributes: $attributes,
+            meta: [
+                'revisionId' => $entity->revisionId,
+                'displayLabel' => $entity->displayLabel(),
+            ],
+        );
+    }
+
+    /**
+     * @return array<string, true>
+     */
+    private function resolveHiddenFields(string $entityType, string $bundle): array
+    {
+        if ($this->schemaRegistry === null) {
+            return [];
+        }
+
+        $hidden = [];
+        foreach ($this->schemaRegistry->listFieldInstances($entityType, $bundle) as $instance) {
+            if (!$instance->apiVisible) {
+                $hidden[$instance->fieldName] = true;
+            }
+        }
+
+        return $hidden;
     }
 
     /**

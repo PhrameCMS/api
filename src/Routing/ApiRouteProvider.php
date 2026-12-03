@@ -8,7 +8,9 @@ use PhrameCms\Api\Http\ConfigController;
 use PhrameCms\Api\Http\ContentController;
 use PhrameCms\Api\Http\OpenApiController;
 use PhrameCms\Api\Http\SchemaController;
+use PhrameCms\Api\Http\Support\ApiResponder;
 use PhrameCms\Routing\Contract\RouteProviderInterface;
+use PhrameCms\Routing\Exception\MethodNotAllowedException;
 use PhrameCms\Routing\Route;
 use PhrameCms\Routing\RouteCollection;
 use Psr\Container\ContainerInterface;
@@ -30,6 +32,7 @@ final readonly class ApiRouteProvider implements RouteProviderInterface
             methods: ['GET'],
             path: '/api/v1/content/{entity_type}/{bundle}',
             handler: fn(ServerRequestInterface $request): ResponseInterface => $this->resolve(ContentController::class)->list($request),
+            meta: ['optional_auth' => true],
         ));
         $routes->add(new Route(
             name: 'api.content.create',
@@ -42,6 +45,7 @@ final readonly class ApiRouteProvider implements RouteProviderInterface
             methods: ['GET'],
             path: '/api/v1/content/{entity_type}/{bundle}/{id}',
             handler: fn(ServerRequestInterface $request): ResponseInterface => $this->resolve(ContentController::class)->get($request),
+            meta: ['optional_auth' => true],
         ));
         $routes->add(new Route(
             name: 'api.content.update',
@@ -125,6 +129,32 @@ final readonly class ApiRouteProvider implements RouteProviderInterface
             handler: fn(ServerRequestInterface $request): ResponseInterface => $this->resolve(OpenApiController::class)->show($request),
             meta: $this->publicOpenApi ? ['public' => true] : [],
         ));
+
+        $preflightRoutes = [
+            'api.cors.preflight.content_collection' => ['/api/v1/content/{entity_type}/{bundle}', ['GET', 'POST']],
+            'api.cors.preflight.content_item' => ['/api/v1/content/{entity_type}/{bundle}/{id}', ['GET', 'PATCH', 'DELETE']],
+            'api.cors.preflight.content_revisions' => ['/api/v1/content/{entity_type}/{bundle}/{id}/revisions', ['GET']],
+            'api.cors.preflight.content_transitions' => ['/api/v1/content/{entity_type}/{bundle}/{id}/transitions', ['POST']],
+            'api.cors.preflight.config_list' => ['/api/v1/config', ['GET']],
+            'api.cors.preflight.config_diff' => ['/api/v1/config/diff', ['GET']],
+            'api.cors.preflight.config_item' => ['/api/v1/config/{name}', ['GET', 'PUT', 'DELETE']],
+            'api.cors.preflight.schema_index' => ['/api/v1/schema', ['GET']],
+            'api.cors.preflight.schema_entity_type' => ['/api/v1/schema/entities/{entity_type}', ['GET']],
+            'api.cors.preflight.schema_bundle' => ['/api/v1/schema/entities/{entity_type}/{bundle}', ['GET']],
+            'api.cors.preflight.openapi' => ['/api/v1/openapi.json', ['GET']],
+        ];
+
+        foreach ($preflightRoutes as $routeName => [$path, $allowedMethods]) {
+            $routes->add(new Route(
+                name: $routeName,
+                methods: ['OPTIONS'],
+                path: $path,
+                handler: fn(ServerRequestInterface $request): ResponseInterface => $this->resolve(ApiResponder::class)->fromThrowable(
+                    MethodNotAllowedException::forRequest('OPTIONS', $request->getUri()->getPath(), $allowedMethods),
+                    $request,
+                ),
+            ));
+        }
     }
 
     /**

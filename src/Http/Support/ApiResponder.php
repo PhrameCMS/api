@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PhrameCms\Api\Http\Support;
 
+use InvalidArgumentException;
 use JsonException;
 use PhrameCms\Api\Document\JsonApiDocument;
 use PhrameCms\Config\Exception\ConfigException;
@@ -37,15 +38,88 @@ final readonly class ApiResponder
     public const string JSON_CONTENT_TYPE = 'application/json';
     public const string JSON_API_CONTENT_TYPE = 'application/vnd.api+json';
     public const string ACTOR_ATTRIBUTE = 'phrame.actor';
+    public const string ANONYMOUS_ATTRIBUTE = 'phrame.anonymous';
     public const string IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key';
     public const string UNAUTHORIZED_TYPE = 'https://phramecms.dev/problems/unauthorized';
     public const string NOT_FOUND_TYPE = 'https://phramecms.dev/problems/not-found';
+    public const int DEFAULT_PUBLIC_CACHE_MAX_AGE = 60;
+    public const string AUTHENTICATED_CACHE_CONTROL = 'private, no-store';
 
     public function __construct(
         private ResponseFactoryInterface $responseFactory,
         private StreamFactoryInterface $streamFactory,
         private ProblemDetailsResponder $problemDetailsResponder,
-    ) {}
+        private int $publicCacheMaxAge = self::DEFAULT_PUBLIC_CACHE_MAX_AGE,
+    ) {
+        if ($publicCacheMaxAge < 0) {
+            throw new InvalidArgumentException(sprintf(
+                'Public cache max-age must be non-negative, got %d.',
+                $publicCacheMaxAge,
+            ));
+        }
+    }
+
+    public function isAnonymousRequest(ServerRequestInterface $request): bool
+    {
+        return $request->getAttribute(self::ANONYMOUS_ATTRIBUTE) === true;
+    }
+
+    /**
+     * @param array<string, string> $headers
+     */
+    public function cacheableJsonApi(
+        JsonApiDocument $document,
+        ServerRequestInterface $request,
+        int $status = 200,
+        array $headers = [],
+        ?int $publicMaxAge = null,
+    ): ResponseInterface {
+        if (!$this->isAnonymousRequest($request) || $status !== 200) {
+            $response = $this->jsonApi($document, $request, $status, $headers)
+                ->withHeader('Cache-Control', self::AUTHENTICATED_CACHE_CONTROL);
+
+            return VaryHeader::merge($response, ['Authorization', 'Accept']);
+        }
+
+        $maxAge = $publicMaxAge ?? $this->publicCacheMaxAge;
+        if ($maxAge < 0) {
+            throw new InvalidArgumentException(sprintf(
+                'Public cache max-age must be non-negative, got %d.',
+                $maxAge,
+            ));
+        }
+
+        $encoded = json_encode(
+            $document->toArray(),
+            JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE,
+        );
+        $etag = '"' . hash('sha256', $encoded) . '"';
+        $cacheControl = sprintf('public, max-age=%d', $maxAge);
+
+        if (self::matchesIfNoneMatch($request, $etag)) {
+            $response = $this->responseFactory
+                ->createResponse(304)
+                ->withHeader('ETag', $etag)
+                ->withHeader('Cache-Control', $cacheControl);
+
+            $response = self::attachCustomHeaders($response, $headers, ['content-type', 'etag', 'cache-control']);
+            $response = VaryHeader::merge($response, ['Authorization', 'Accept']);
+
+            return $this->attachCorrelationId($response, $request);
+        }
+
+        $response = $this->responseFactory
+            ->createResponse(200)
+            ->withHeader('Content-Type', self::JSON_API_CONTENT_TYPE)
+            ->withHeader('ETag', $etag)
+            ->withHeader('Cache-Control', $cacheControl)
+            ->withBody($this->streamFactory->createStream($encoded));
+
+        $response = self::attachCustomHeaders($response, $headers, ['content-type', 'etag', 'cache-control']);
+        $response = VaryHeader::merge($response, ['Authorization', 'Accept']);
+
+        return $this->attachCorrelationId($response, $request);
+    }
 
     /**
      * @param array<string, string> $headers
@@ -376,6 +450,60 @@ final readonly class ApiResponder
         $path = $request->getUri()->getPath();
 
         return $path !== '' ? $path : null;
+    }
+
+    /**
+     * @param array<string, string> $headers
+     * @param list<string> $excludedLowerNames
+     */
+    private static function attachCustomHeaders(
+        ResponseInterface $response,
+        array $headers,
+        array $excludedLowerNames,
+    ): ResponseInterface {
+        foreach ($headers as $name => $value) {
+            if (in_array(strtolower($name), $excludedLowerNames, true)) {
+                continue;
+            }
+
+            $response = $response->withHeader($name, $value);
+        }
+
+        return $response;
+    }
+
+    private static function matchesIfNoneMatch(ServerRequestInterface $request, string $etag): bool
+    {
+        $headerLines = $request->getHeader('If-None-Match');
+        if ($headerLines === []) {
+            return false;
+        }
+
+        $normalizedTarget = self::stripWeakEtagPrefix($etag);
+
+        foreach ($headerLines as $line) {
+            foreach (explode(',', $line) as $candidate) {
+                $trimmed = trim($candidate);
+                if ($trimmed === '') {
+                    continue;
+                }
+
+                if ($trimmed === '*') {
+                    return true;
+                }
+
+                if (self::stripWeakEtagPrefix($trimmed) === $normalizedTarget) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static function stripWeakEtagPrefix(string $etag): string
+    {
+        return str_starts_with($etag, 'W/') ? substr($etag, 2) : $etag;
     }
 
     private static function generateCorrelationId(): string

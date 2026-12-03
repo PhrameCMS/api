@@ -11,34 +11,63 @@ use PhrameCms\Api\Document\ResourceObject;
 use PhrameCms\Api\Http\Support\ApiResponder;
 use PhrameCms\Api\Http\Support\EntityHydrator;
 use PhrameCms\Api\Query\ApiQuery;
+use PhrameCms\Core\Contract\PolicyEnforcerInterface;
+use PhrameCms\Core\Exception\AuthorizationException;
 use PhrameCms\Core\Exception\ValidationException;
 use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\OperationBus;
 use PhrameCms\Core\Operation\OperationRequest;
 use PhrameCms\Core\Schema\ValidationError;
 use PhrameCms\Core\Schema\ValidationResult;
+use PhrameCms\Entity\Contract\EntitySchemaRegistryInterface;
 use PhrameCms\Entity\Exception\EntityNotFoundException;
 use PhrameCms\Entity\Model\EntityRecord;
+use PhrameCms\Routing\Exception\HttpException;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Throwable;
 
 final readonly class ContentController
 {
+    /** @var list<string> */
+    private const array PUBLIC_REDACTED_QUERY_FIELDS = [
+        'createdby',
+        'created_by',
+        'updatedby',
+        'updated_by',
+    ];
+
     public function __construct(
         private OperationBus $operationBus,
         private QueryParserInterface $queryParser,
         private ResourceSerializerInterface $serializer,
         private ApiResponder $responder,
+        private ?EntitySchemaRegistryInterface $schemaRegistry = null,
+        private ?PolicyEnforcerInterface $policyEnforcer = null,
     ) {}
 
     public function list(ServerRequestInterface $request): ResponseInterface
     {
         try {
+            $isAnonymous = $this->responder->isAnonymousRequest($request);
             $context = $this->responder->createExecutionContext($request, mutating: false);
             $entityType = $this->responder->requireRouteParam($request, 'entity_type');
             $bundle = $this->responder->requireRouteParam($request, 'bundle');
             $query = $this->queryParser->parse($this->responder->queryParams($request));
+
+            if ($isAnonymous && $query->dryRun) {
+                throw new HttpException(
+                    statusCode: 401,
+                    message: 'Authentication required.',
+                    headers: ['WWW-Authenticate' => 'Bearer'],
+                );
+            }
+
+            if ($isAnonymous) {
+                $this->assertBundleReadAccess($context, $entityType, $bundle, 'entity.list', isAnonymous: true);
+            }
+
+            $this->assertNoRestrictedQueryFields($query, $context, $entityType, $bundle, $isAnonymous);
 
             $input = [
                 'entity_type' => $entityType,
@@ -55,17 +84,31 @@ final readonly class ContentController
                 $input['sort'] = $query->sort;
             }
 
-            $result = $this->operationBus->execute(new OperationRequest(
-                operation: 'entity.list',
-                input: $input,
-                context: $context,
-            ));
+            try {
+                $result = $this->operationBus->execute(new OperationRequest(
+                    operation: 'entity.list',
+                    input: $input,
+                    context: $context,
+                ));
+            } catch (AuthorizationException $e) {
+                if ($isAnonymous) {
+                    throw new HttpException(
+                        statusCode: 401,
+                        message: 'Authentication required.',
+                        headers: ['WWW-Authenticate' => 'Bearer'],
+                        previous: $e,
+                    );
+                }
+
+                throw $e;
+            }
 
             $page = EntityHydrator::hydratePage($result->data);
             [$relationshipsById, $included] = $this->resolveIncludes(
                 records: $page->items,
                 query: $query,
                 context: $context,
+                publicView: $isAnonymous,
             );
 
             $document = $this->serializer->serializeCollection(
@@ -73,6 +116,7 @@ final readonly class ContentController
                 basePath: $request->getUri()->getPath(),
                 query: $query,
                 included: $included,
+                publicView: $isAnonymous,
             );
 
             if ($relationshipsById !== [] && is_array($document->data)) {
@@ -98,7 +142,7 @@ final readonly class ContentController
                 );
             }
 
-            return $this->responder->jsonApi($document, $request, 200);
+            return $this->responder->cacheableJsonApi($document, $request, 200);
         } catch (Throwable $e) {
             return $this->responder->fromThrowable($e, $request);
         }
@@ -184,17 +228,47 @@ final readonly class ContentController
     public function get(ServerRequestInterface $request): ResponseInterface
     {
         try {
+            $isAnonymous = $this->responder->isAnonymousRequest($request);
             $context = $this->responder->createExecutionContext($request, mutating: false);
             $entityType = $this->responder->requireRouteParam($request, 'entity_type');
             $bundle = $this->responder->requireRouteParam($request, 'bundle');
             $id = $this->responder->requireRouteParam($request, 'id');
             $query = $this->queryParser->parse($this->responder->queryParams($request));
 
-            $result = $this->operationBus->execute(new OperationRequest(
-                operation: 'entity.get',
-                input: ['id' => $id],
-                context: $context,
-            ));
+            if ($isAnonymous && $query->dryRun) {
+                throw new HttpException(
+                    statusCode: 401,
+                    message: 'Authentication required.',
+                    headers: ['WWW-Authenticate' => 'Bearer'],
+                );
+            }
+
+            if ($isAnonymous) {
+                $this->assertBundleReadAccess($context, $entityType, $bundle, 'entity.get', isAnonymous: true);
+            }
+
+            try {
+                $result = $this->operationBus->execute(new OperationRequest(
+                    operation: 'entity.get',
+                    input: ['id' => $id],
+                    context: $context,
+                ));
+            } catch (AuthorizationException $e) {
+                if ($isAnonymous) {
+                    if ($this->policyEnforcer !== null) {
+                        throw EntityNotFoundException::forId($id);
+                    }
+
+                    throw new HttpException(
+                        statusCode: 401,
+                        message: 'Authentication required.',
+                        headers: ['WWW-Authenticate' => 'Bearer'],
+                        previous: $e,
+                    );
+                }
+
+                throw $e;
+            }
 
             $record = EntityHydrator::hydrateRecord($this->requireRecordArray($result->data, 'entity'));
             if ($record->entityType !== $entityType || $record->bundle !== $bundle) {
@@ -205,11 +279,13 @@ final readonly class ContentController
                 records: [$record],
                 query: $query,
                 context: $context,
+                publicView: $isAnonymous,
             );
 
             $resource = $this->serializer->serializeEntity(
                 $record,
                 $this->resolveSparseFieldsFor($record, $query),
+                $isAnonymous,
             );
 
             $relationships = $relationshipsById[$record->id] ?? [];
@@ -223,7 +299,7 @@ final readonly class ContentController
                 );
             }
 
-            return $this->responder->jsonApi(
+            return $this->responder->cacheableJsonApi(
                 document: new JsonApiDocument(
                     data: $resource,
                     included: $included,
@@ -464,8 +540,12 @@ final readonly class ContentController
      *
      * @return array{0: array<string, array<string, mixed>>, 1: list<ResourceObject>}
      */
-    private function resolveIncludes(array $records, ApiQuery $query, ExecutionContext $context): array
-    {
+    private function resolveIncludes(
+        array $records,
+        ApiQuery $query,
+        ExecutionContext $context,
+        bool $publicView = false,
+    ): array {
         if ($query->include === [] || $records === []) {
             return [[], []];
         }
@@ -479,23 +559,31 @@ final readonly class ContentController
 
         /** @var array<string, ?EntityRecord> $cache */
         $cache = [];
+        /** @var array<string, array<string, true>> $hiddenFieldsCache */
+        $hiddenFieldsCache = [];
         /** @var array<string, ResourceObject> $includedByKey */
         $includedByKey = [];
         /** @var array<string, array<string, mixed>> $relationshipsById */
         $relationshipsById = [];
 
         foreach ($records as $record) {
+            $bundleKey = $record->entityType . '.' . $record->bundle;
+            if (!array_key_exists($bundleKey, $hiddenFieldsCache)) {
+                $hiddenFieldsCache[$bundleKey] = $this->resolveHiddenFields($record->entityType, $record->bundle);
+            }
+            $hiddenFields = $hiddenFieldsCache[$bundleKey];
+
             $recordRelationships = [];
 
             foreach ($query->include as $relationName) {
-                if (!array_key_exists($relationName, $record->fields)) {
+                if (isset($hiddenFields[$relationName]) || !array_key_exists($relationName, $record->fields)) {
                     continue;
                 }
 
                 $fieldValue = $record->fields[$relationName];
 
                 if (is_string($fieldValue) && trim($fieldValue) !== '') {
-                    $referenced = $this->fetchIncludedRecord($fieldValue, $readContext, $cache);
+                    $referenced = $this->fetchIncludedRecord($fieldValue, $readContext, $cache, $publicView);
                     if ($referenced === null) {
                         continue;
                     }
@@ -513,6 +601,7 @@ final readonly class ContentController
                         $includedByKey[$cacheKey] = $this->serializer->serializeEntity(
                             $referenced,
                             $this->resolveSparseFieldsFor($referenced, $query),
+                            $publicView,
                         );
                     }
                     continue;
@@ -525,7 +614,7 @@ final readonly class ContentController
                             continue;
                         }
 
-                        $referenced = $this->fetchIncludedRecord($item, $readContext, $cache);
+                        $referenced = $this->fetchIncludedRecord($item, $readContext, $cache, $publicView);
                         if ($referenced === null) {
                             continue;
                         }
@@ -541,6 +630,7 @@ final readonly class ContentController
                             $includedByKey[$cacheKey] = $this->serializer->serializeEntity(
                                 $referenced,
                                 $this->resolveSparseFieldsFor($referenced, $query),
+                                $publicView,
                             );
                         }
                     }
@@ -568,6 +658,7 @@ final readonly class ContentController
         string $id,
         ExecutionContext $context,
         array &$cache,
+        bool $omitUnauthorized,
     ): ?EntityRecord {
         if (array_key_exists($id, $cache)) {
             return $cache[$id];
@@ -588,7 +679,136 @@ final readonly class ContentController
             $cache[$id] = null;
 
             return null;
+        } catch (AuthorizationException $e) {
+            if ($omitUnauthorized) {
+                $cache[$id] = null;
+
+                return null;
+            }
+
+            throw $e;
         }
+    }
+
+    /**
+     * @return array<string, true>
+     */
+    private function resolveHiddenFields(string $entityType, string $bundle): array
+    {
+        if ($this->schemaRegistry === null) {
+            return [];
+        }
+
+        $hidden = [];
+        foreach ($this->schemaRegistry->listFieldInstances($entityType, $bundle) as $instance) {
+            if (!$instance->apiVisible) {
+                $hidden[$instance->fieldName] = true;
+            }
+        }
+
+        return $hidden;
+    }
+
+    private function assertBundleReadAccess(
+        ExecutionContext $context,
+        string $entityType,
+        string $bundle,
+        string $operation,
+        bool $isAnonymous,
+    ): void {
+        if ($this->policyEnforcer === null) {
+            return;
+        }
+
+        $readPermission = sprintf('entity.%s.%s.read', $entityType, $bundle);
+        $readPublishedPermission = sprintf('entity.%s.%s.read_published', $entityType, $bundle);
+        $policyContext = [
+            'entity_type' => $entityType,
+            'bundle' => $bundle,
+            'dryRun' => $context->dryRun,
+            'correlationId' => $context->correlationId,
+        ];
+
+        try {
+            $this->policyEnforcer->assertAllowed($context->actor, $operation, [$readPermission], $policyContext);
+
+            return;
+        } catch (AuthorizationException $readDenied) {
+            try {
+                $this->policyEnforcer->assertAllowed($context->actor, $operation, [$readPublishedPermission], $policyContext);
+
+                return;
+            } catch (AuthorizationException) {
+                if ($isAnonymous) {
+                    throw new HttpException(
+                        statusCode: 401,
+                        message: 'Authentication required.',
+                        headers: ['WWW-Authenticate' => 'Bearer'],
+                        previous: $readDenied,
+                    );
+                }
+
+                throw $readDenied;
+            }
+        }
+    }
+
+    private function assertNoRestrictedQueryFields(
+        ApiQuery $query,
+        ExecutionContext $context,
+        string $entityType,
+        string $bundle,
+        bool $isAnonymous,
+    ): void {
+        if ($query->filters === [] && $query->sort === []) {
+            return;
+        }
+
+        $hiddenFields = $this->resolveHiddenFields($entityType, $bundle);
+        $errors = [];
+
+        foreach (array_keys($query->filters) as $field) {
+            if ($this->isRestrictedQueryField($field, $hiddenFields, $isAnonymous)) {
+                $errors[] = new ValidationError(
+                    path: sprintf('filter.%s', $field),
+                    message: sprintf('Field "%s" cannot be used in filters.', $field),
+                    keyword: 'filter',
+                );
+            }
+        }
+
+        foreach ($query->sort as $index => $clause) {
+            $field = $clause['field'];
+            if ($this->isRestrictedQueryField($field, $hiddenFields, $isAnonymous)) {
+                $errors[] = new ValidationError(
+                    path: sprintf('sort.%d.field', $index),
+                    message: sprintf('Field "%s" cannot be used for sorting.', $field),
+                    keyword: 'sort',
+                );
+            }
+        }
+
+        if ($errors === []) {
+            return;
+        }
+
+        if (!$isAnonymous) {
+            $this->assertBundleReadAccess($context, $entityType, $bundle, 'entity.list', isAnonymous: false);
+        }
+
+        throw ValidationException::fromResult(ValidationResult::invalid($errors));
+    }
+
+    /**
+     * @param array<string, true> $hiddenFields
+     */
+    private function isRestrictedQueryField(string $field, array $hiddenFields, bool $isAnonymous): bool
+    {
+        if (isset($hiddenFields[$field])) {
+            return true;
+        }
+
+        return $isAnonymous && in_array(strtolower($field), self::PUBLIC_REDACTED_QUERY_FIELDS, true);
     }
 
     /**

@@ -17,7 +17,11 @@ interface ResourceSerializerInterface
      *
      * @param list<string> $sparseFields
      */
-    public function serializeEntity(EntityRecord $entity, array $sparseFields = []): ResourceObject;
+    public function serializeEntity(
+        EntityRecord $entity,
+        array $sparseFields = [],
+        bool $publicView = false,
+    ): ResourceObject;
 
     /**
      * Serializes an EntityPage collection into a JSON:API envelope with pagination links and metadata.
@@ -29,5 +33,6 @@ interface ResourceSerializerInterface
         string $basePath,
         ApiQuery $query,
         array $included = [],
+        bool $publicView = false,
     ): JsonApiDocument;
 }

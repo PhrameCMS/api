@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace PhrameCms\Api;
 
+use PhrameCms\Api\Config\CorsConfigSchemaProvider;
 use PhrameCms\Api\Contract\OpenApiGeneratorInterface;
 use PhrameCms\Api\Contract\QueryParserInterface;
 use PhrameCms\Api\Contract\ResourceSerializerInterface;
 use PhrameCms\Api\Http\ConfigController;
 use PhrameCms\Api\Http\ContentController;
+use PhrameCms\Api\Http\CorsMiddleware;
 use PhrameCms\Api\Http\OpenApiController;
 use PhrameCms\Api\Http\SchemaController;
 use PhrameCms\Api\Http\Support\ApiResponder;
@@ -16,14 +18,19 @@ use PhrameCms\Api\OpenApi\OpenApiGenerator;
 use PhrameCms\Api\Query\QueryParser;
 use PhrameCms\Api\Routing\ApiRouteProvider;
 use PhrameCms\Api\Serializer\ResourceSerializer;
+use PhrameCms\Config\ConfigManager;
 use PhrameCms\Config\ConfigModule;
+use PhrameCms\Config\Contract\ConfigSchemaProviderInterface;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
+use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Operation\OperationBus;
 use PhrameCms\Entity\Contract\BundleSchemaCompilerInterface;
+use PhrameCms\Entity\Contract\EntitySchemaRegistryInterface;
 use PhrameCms\Entity\EntityModule;
 use PhrameCms\Routing\Contract\RouteProviderInterface;
 use PhrameCms\Routing\Http\ProblemDetailsResponder;
+use PhrameCms\Routing\HttpKernel;
 use PhrameCms\Routing\RoutingModule;
 use Psr\Container\ContainerInterface;
 use Psr\EventDispatcher\EventDispatcherInterface;
@@ -67,8 +74,32 @@ final class ApiModule implements ModuleInterface
         $builder->singleton(QueryParser::class, static fn(): QueryParser => new QueryParser());
         $builder->alias(QueryParserInterface::class, QueryParser::class);
 
-        $builder->singleton(ResourceSerializer::class, static fn(): ResourceSerializer => new ResourceSerializer());
+        $builder->singleton(
+            ResourceSerializer::class,
+            static fn(ContainerInterface $container): ResourceSerializer => new ResourceSerializer(
+                schemaRegistry: $container->has(EntitySchemaRegistryInterface::class)
+                    ? self::resolveTyped($container, EntitySchemaRegistryInterface::class)
+                    : null,
+            ),
+        );
         $builder->alias(ResourceSerializerInterface::class, ResourceSerializer::class);
+
+        $builder->singleton(
+            CorsConfigSchemaProvider::class,
+            static fn(): CorsConfigSchemaProvider => new CorsConfigSchemaProvider(),
+            [ConfigSchemaProviderInterface::SERVICE_TAG],
+        );
+
+        $builder->singleton(
+            CorsMiddleware::class,
+            static fn(ContainerInterface $container): CorsMiddleware => new CorsMiddleware(
+                responseFactory: self::resolveTyped($container, ResponseFactoryInterface::class),
+                configManager: $container->has(ConfigManager::class)
+                    ? self::resolveTyped($container, ConfigManager::class)
+                    : null,
+            ),
+        );
+        $builder->tag(CorsMiddleware::class, HttpKernel::MIDDLEWARE_TAG, priority: CorsMiddleware::MIDDLEWARE_PRIORITY);
 
         $builder->singleton(
             ApiResponder::class,
@@ -86,6 +117,12 @@ final class ApiModule implements ModuleInterface
                 queryParser: self::resolveTyped($container, QueryParserInterface::class),
                 serializer: self::resolveTyped($container, ResourceSerializerInterface::class),
                 responder: self::resolveTyped($container, ApiResponder::class),
+                schemaRegistry: $container->has(EntitySchemaRegistryInterface::class)
+                    ? self::resolveTyped($container, EntitySchemaRegistryInterface::class)
+                    : null,
+                policyEnforcer: $container->has(PolicyEnforcerInterface::class)
+                    ? self::resolveTyped($container, PolicyEnforcerInterface::class)
+                    : null,
             ),
         );
 
