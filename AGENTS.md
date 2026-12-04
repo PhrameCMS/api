@@ -9,8 +9,8 @@
 - ZERO duplicated domain logic — every read/write endpoint MUST invoke Core's `OperationBus`
 - Never bypass RBAC, validation, or audit logging by touching database tables directly
 
-## Dependencies (Early `0.x` GitHub VCS)
-- `phramecms/core`, `phramecms/routing`, `phramecms/entity`, `phramecms/config` (optional `phramecms/user`) via `https://github.com/PhrameCMS/*.git`
+## Dependencies
+- `phramecms/core`, `phramecms/routing`, `phramecms/entity`, `phramecms/config` (optional `phramecms/user`) (`^0.1` via Packagist)
 
 ## Coding Standards
 - PHP `^8.5`, `declare(strict_types=1);` in every PHP file.
