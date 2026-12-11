@@ -39,6 +39,8 @@ final readonly class StaticPathsBuilder
 
         if ($publicOpenApi) {
             $openApiOperation['security'] = [];
+        } else {
+            $openApiOperation['responses']['401'] = OpenApiComponentsBuilder::problemResponse('Authentication required');
         }
 
         return [

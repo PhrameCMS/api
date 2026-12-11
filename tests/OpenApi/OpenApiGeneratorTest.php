@@ -495,6 +495,10 @@ final class OpenApiGeneratorTest extends TestCase
                 'operationId' => sprintf('content.%s.%s.list', $entityType, $bundle),
                 'summary' => sprintf('List %s (%s) entities', $bundle, $entityType),
                 'tags' => ['Content'],
+                'security' => [
+                    ['bearerAuth' => []],
+                    [],
+                ],
                 'parameters' => [
                     [
                         'name' => 'filter',
@@ -609,6 +613,10 @@ final class OpenApiGeneratorTest extends TestCase
                 'operationId' => sprintf('content.%s.%s.get', $entityType, $bundle),
                 'summary' => sprintf('Get a %s (%s) entity by ID', $bundle, $entityType),
                 'tags' => ['Content'],
+                'security' => [
+                    ['bearerAuth' => []],
+                    [],
+                ],
                 'parameters' => [
                     [
                         'name' => 'fields',
@@ -977,6 +985,8 @@ final class OpenApiGeneratorTest extends TestCase
         ];
         if ($expectPublicOpenApi) {
             $expectedOpenApiOp['security'] = [];
+        } else {
+            $expectedOpenApiOp['responses']['401'] = $this->problemResponse('Authentication required');
         }
 
         self::assertSame(['get' => $expectedOpenApiOp], $paths['/api/v1/openapi.json']);

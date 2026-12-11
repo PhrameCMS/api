@@ -105,6 +105,10 @@ final readonly class BundlePathsBuilder
                     'operationId' => sprintf('content.%s.%s.list', $entityType, $bundle),
                     'summary' => sprintf('List %s (%s) entities', $bundle, $entityType),
                     'tags' => ['Content'],
+                    'security' => [
+                        ['bearerAuth' => []],
+                        [],
+                    ],
                     'parameters' => [
                         OpenApiComponentsBuilder::deepObjectQueryParam('filter', 'Field filter conditions'),
                         OpenApiComponentsBuilder::queryParam('sort', ['type' => 'string'], 'Comma-separated sort fields (prefix with "-" for descending)'),
@@ -147,6 +151,10 @@ final readonly class BundlePathsBuilder
                     'operationId' => sprintf('content.%s.%s.get', $entityType, $bundle),
                     'summary' => sprintf('Get a %s (%s) entity by ID', $bundle, $entityType),
                     'tags' => ['Content'],
+                    'security' => [
+                        ['bearerAuth' => []],
+                        [],
+                    ],
                     'parameters' => [
                         OpenApiComponentsBuilder::deepObjectQueryParam('fields', 'Sparse fieldset selection keyed by resource type or bundle', ['type' => 'string']),
                         OpenApiComponentsBuilder::queryParam('include', ['type' => 'string'], 'Comma-separated relationship names to include'),
