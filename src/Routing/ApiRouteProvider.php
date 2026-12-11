@@ -9,6 +9,7 @@ use PhrameCms\Api\Http\ContentController;
 use PhrameCms\Api\Http\OpenApiController;
 use PhrameCms\Api\Http\SchemaController;
 use PhrameCms\Api\Http\Support\ApiResponder;
+use PhrameCms\Api\Support\TypedContainer;
 use PhrameCms\Routing\Contract\RouteProviderInterface;
 use PhrameCms\Routing\Exception\MethodNotAllowedException;
 use PhrameCms\Routing\Route;
@@ -16,7 +17,6 @@ use PhrameCms\Routing\RouteCollection;
 use Psr\Container\ContainerInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
-use RuntimeException;
 
 final readonly class ApiRouteProvider implements RouteProviderInterface
 {
@@ -27,156 +27,130 @@ final readonly class ApiRouteProvider implements RouteProviderInterface
 
     public function registerRoutes(RouteCollection $routes): void
     {
-        $routes->add(new Route(
+        /** @var array<string, array{name: string, methods: list<string>}> $preflightByPath */
+        $preflightByPath = [];
+        $register = static function (Route $route, string $preflightName) use ($routes, &$preflightByPath): void {
+            $routes->add($route);
+
+            $entry = $preflightByPath[$route->path] ?? ['name' => $preflightName, 'methods' => []];
+            $entry['methods'] = [...$entry['methods'], ...$route->methods];
+            $preflightByPath[$route->path] = $entry;
+        };
+
+        $register(new Route(
             name: 'api.content.list',
             methods: ['GET'],
             path: '/api/v1/content/{entity_type}/{bundle}',
-            handler: fn(ServerRequestInterface $request): ResponseInterface => $this->resolve(ContentController::class)->list($request),
+            handler: fn(ServerRequestInterface $request): ResponseInterface => TypedContainer::resolve($this->container, ContentController::class)->list($request),
             meta: ['optional_auth' => true],
-        ));
-        $routes->add(new Route(
+        ), 'api.cors.preflight.content_collection');
+        $register(new Route(
             name: 'api.content.create',
             methods: ['POST'],
             path: '/api/v1/content/{entity_type}/{bundle}',
-            handler: fn(ServerRequestInterface $request): ResponseInterface => $this->resolve(ContentController::class)->create($request),
-        ));
-        $routes->add(new Route(
+            handler: fn(ServerRequestInterface $request): ResponseInterface => TypedContainer::resolve($this->container, ContentController::class)->create($request),
+        ), 'api.cors.preflight.content_collection');
+        $register(new Route(
             name: 'api.content.get',
             methods: ['GET'],
             path: '/api/v1/content/{entity_type}/{bundle}/{id}',
-            handler: fn(ServerRequestInterface $request): ResponseInterface => $this->resolve(ContentController::class)->get($request),
+            handler: fn(ServerRequestInterface $request): ResponseInterface => TypedContainer::resolve($this->container, ContentController::class)->get($request),
             meta: ['optional_auth' => true],
-        ));
-        $routes->add(new Route(
+        ), 'api.cors.preflight.content_item');
+        $register(new Route(
             name: 'api.content.update',
             methods: ['PATCH'],
             path: '/api/v1/content/{entity_type}/{bundle}/{id}',
-            handler: fn(ServerRequestInterface $request): ResponseInterface => $this->resolve(ContentController::class)->update($request),
-        ));
-        $routes->add(new Route(
+            handler: fn(ServerRequestInterface $request): ResponseInterface => TypedContainer::resolve($this->container, ContentController::class)->update($request),
+        ), 'api.cors.preflight.content_item');
+        $register(new Route(
             name: 'api.content.delete',
             methods: ['DELETE'],
             path: '/api/v1/content/{entity_type}/{bundle}/{id}',
-            handler: fn(ServerRequestInterface $request): ResponseInterface => $this->resolve(ContentController::class)->delete($request),
-        ));
-        $routes->add(new Route(
+            handler: fn(ServerRequestInterface $request): ResponseInterface => TypedContainer::resolve($this->container, ContentController::class)->delete($request),
+        ), 'api.cors.preflight.content_item');
+        $register(new Route(
             name: 'api.content.revisions',
             methods: ['GET'],
             path: '/api/v1/content/{entity_type}/{bundle}/{id}/revisions',
-            handler: fn(ServerRequestInterface $request): ResponseInterface => $this->resolve(ContentController::class)->revisions($request),
-        ));
-        $routes->add(new Route(
+            handler: fn(ServerRequestInterface $request): ResponseInterface => TypedContainer::resolve($this->container, ContentController::class)->revisions($request),
+        ), 'api.cors.preflight.content_revisions');
+        $register(new Route(
             name: 'api.content.transition',
             methods: ['POST'],
             path: '/api/v1/content/{entity_type}/{bundle}/{id}/transitions',
-            handler: fn(ServerRequestInterface $request): ResponseInterface => $this->resolve(ContentController::class)->transition($request),
-        ));
+            handler: fn(ServerRequestInterface $request): ResponseInterface => TypedContainer::resolve($this->container, ContentController::class)->transition($request),
+        ), 'api.cors.preflight.content_transitions');
 
-        $routes->add(new Route(
+        $register(new Route(
             name: 'api.config.list',
             methods: ['GET'],
             path: '/api/v1/config',
-            handler: fn(ServerRequestInterface $request): ResponseInterface => $this->resolve(ConfigController::class)->list($request),
-        ));
-        $routes->add(new Route(
+            handler: fn(ServerRequestInterface $request): ResponseInterface => TypedContainer::resolve($this->container, ConfigController::class)->list($request),
+        ), 'api.cors.preflight.config_list');
+        $register(new Route(
             name: 'api.config.diff',
             methods: ['GET'],
             path: '/api/v1/config/diff',
-            handler: fn(ServerRequestInterface $request): ResponseInterface => $this->resolve(ConfigController::class)->diff($request),
-        ));
-        $routes->add(new Route(
+            handler: fn(ServerRequestInterface $request): ResponseInterface => TypedContainer::resolve($this->container, ConfigController::class)->diff($request),
+        ), 'api.cors.preflight.config_diff');
+        $register(new Route(
             name: 'api.config.get',
             methods: ['GET'],
             path: '/api/v1/config/{name}',
-            handler: fn(ServerRequestInterface $request): ResponseInterface => $this->resolve(ConfigController::class)->get($request),
-        ));
-        $routes->add(new Route(
+            handler: fn(ServerRequestInterface $request): ResponseInterface => TypedContainer::resolve($this->container, ConfigController::class)->get($request),
+        ), 'api.cors.preflight.config_item');
+        $register(new Route(
             name: 'api.config.set',
             methods: ['PUT'],
             path: '/api/v1/config/{name}',
-            handler: fn(ServerRequestInterface $request): ResponseInterface => $this->resolve(ConfigController::class)->set($request),
-        ));
-        $routes->add(new Route(
+            handler: fn(ServerRequestInterface $request): ResponseInterface => TypedContainer::resolve($this->container, ConfigController::class)->set($request),
+        ), 'api.cors.preflight.config_item');
+        $register(new Route(
             name: 'api.config.delete',
             methods: ['DELETE'],
             path: '/api/v1/config/{name}',
-            handler: fn(ServerRequestInterface $request): ResponseInterface => $this->resolve(ConfigController::class)->delete($request),
-        ));
+            handler: fn(ServerRequestInterface $request): ResponseInterface => TypedContainer::resolve($this->container, ConfigController::class)->delete($request),
+        ), 'api.cors.preflight.config_item');
 
-        $routes->add(new Route(
+        $register(new Route(
             name: 'api.schema.index',
             methods: ['GET'],
             path: '/api/v1/schema',
-            handler: fn(ServerRequestInterface $request): ResponseInterface => $this->resolve(SchemaController::class)->index($request),
-        ));
-        $routes->add(new Route(
+            handler: fn(ServerRequestInterface $request): ResponseInterface => TypedContainer::resolve($this->container, SchemaController::class)->index($request),
+        ), 'api.cors.preflight.schema_index');
+        $register(new Route(
             name: 'api.schema.entity_type',
             methods: ['GET'],
             path: '/api/v1/schema/entities/{entity_type}',
-            handler: fn(ServerRequestInterface $request): ResponseInterface => $this->resolve(SchemaController::class)->index($request),
-        ));
-        $routes->add(new Route(
+            handler: fn(ServerRequestInterface $request): ResponseInterface => TypedContainer::resolve($this->container, SchemaController::class)->index($request),
+        ), 'api.cors.preflight.schema_entity_type');
+        $register(new Route(
             name: 'api.schema.bundle',
             methods: ['GET'],
             path: '/api/v1/schema/entities/{entity_type}/{bundle}',
-            handler: fn(ServerRequestInterface $request): ResponseInterface => $this->resolve(SchemaController::class)->show($request),
-        ));
+            handler: fn(ServerRequestInterface $request): ResponseInterface => TypedContainer::resolve($this->container, SchemaController::class)->show($request),
+        ), 'api.cors.preflight.schema_bundle');
 
-        $routes->add(new Route(
+        $register(new Route(
             name: 'api.openapi',
             methods: ['GET'],
             path: '/api/v1/openapi.json',
-            handler: fn(ServerRequestInterface $request): ResponseInterface => $this->resolve(OpenApiController::class)->show($request),
+            handler: fn(ServerRequestInterface $request): ResponseInterface => TypedContainer::resolve($this->container, OpenApiController::class)->show($request),
             meta: $this->publicOpenApi ? ['public' => true] : [],
-        ));
+        ), 'api.cors.preflight.openapi');
 
-        $preflightRoutes = [
-            'api.cors.preflight.content_collection' => ['/api/v1/content/{entity_type}/{bundle}', ['GET', 'POST']],
-            'api.cors.preflight.content_item' => ['/api/v1/content/{entity_type}/{bundle}/{id}', ['GET', 'PATCH', 'DELETE']],
-            'api.cors.preflight.content_revisions' => ['/api/v1/content/{entity_type}/{bundle}/{id}/revisions', ['GET']],
-            'api.cors.preflight.content_transitions' => ['/api/v1/content/{entity_type}/{bundle}/{id}/transitions', ['POST']],
-            'api.cors.preflight.config_list' => ['/api/v1/config', ['GET']],
-            'api.cors.preflight.config_diff' => ['/api/v1/config/diff', ['GET']],
-            'api.cors.preflight.config_item' => ['/api/v1/config/{name}', ['GET', 'PUT', 'DELETE']],
-            'api.cors.preflight.schema_index' => ['/api/v1/schema', ['GET']],
-            'api.cors.preflight.schema_entity_type' => ['/api/v1/schema/entities/{entity_type}', ['GET']],
-            'api.cors.preflight.schema_bundle' => ['/api/v1/schema/entities/{entity_type}/{bundle}', ['GET']],
-            'api.cors.preflight.openapi' => ['/api/v1/openapi.json', ['GET']],
-        ];
-
-        foreach ($preflightRoutes as $routeName => [$path, $allowedMethods]) {
+        foreach ($preflightByPath as $path => $preflight) {
+            $allowedMethods = $preflight['methods'];
             $routes->add(new Route(
-                name: $routeName,
+                name: $preflight['name'],
                 methods: ['OPTIONS'],
                 path: $path,
-                handler: fn(ServerRequestInterface $request): ResponseInterface => $this->resolve(ApiResponder::class)->fromThrowable(
+                handler: fn(ServerRequestInterface $request): ResponseInterface => TypedContainer::resolve($this->container, ApiResponder::class)->fromThrowable(
                     MethodNotAllowedException::forRequest('OPTIONS', $request->getUri()->getPath(), $allowedMethods),
                     $request,
                 ),
             ));
         }
-    }
-
-    /**
-     * @template T of object
-     *
-     * @param class-string<T> $type
-     *
-     * @return T
-     */
-    private function resolve(string $type): object
-    {
-        $service = $this->container->get($type);
-
-        if (!$service instanceof $type) {
-            throw new RuntimeException(sprintf(
-                'Service "%s" must be an instance of %s, got %s.',
-                $type,
-                $type,
-                get_debug_type($service),
-            ));
-        }
-
-        return $service;
     }
 }

@@ -9,6 +9,7 @@ use PhrameCms\Api\Contract\ResourceSerializerInterface;
 use PhrameCms\Api\Document\JsonApiDocument;
 use PhrameCms\Api\Document\ResourceObject;
 use PhrameCms\Api\Query\ApiQuery;
+use PhrameCms\Api\Support\FieldVisibility;
 use PhrameCms\Entity\Contract\EntitySchemaRegistryInterface;
 use PhrameCms\Entity\Model\EntityPage;
 use PhrameCms\Entity\Model\EntityRecord;
@@ -24,7 +25,7 @@ final readonly class ResourceSerializer implements ResourceSerializerInterface
         array $sparseFields = [],
         bool $publicView = false,
     ): ResourceObject {
-        $hiddenFields = $this->resolveHiddenFields($entity->entityType, $entity->bundle);
+        $hiddenFields = FieldVisibility::hiddenFields($this->schemaRegistry, $entity->entityType, $entity->bundle);
 
         return $this->serializeEntityWithHiddenFields($entity, $sparseFields, $publicView, $hiddenFields);
     }
@@ -43,10 +44,14 @@ final readonly class ResourceSerializer implements ResourceSerializerInterface
         foreach ($page->items as $entity) {
             $bundleKey = $entity->entityType . '.' . $entity->bundle;
             if (!array_key_exists($bundleKey, $hiddenFieldsCache)) {
-                $hiddenFieldsCache[$bundleKey] = $this->resolveHiddenFields($entity->entityType, $entity->bundle);
+                $hiddenFieldsCache[$bundleKey] = FieldVisibility::hiddenFields(
+                    $this->schemaRegistry,
+                    $entity->entityType,
+                    $entity->bundle,
+                );
             }
 
-            $sparseFields = $this->resolveSparseFields($entity, $query);
+            $sparseFields = FieldVisibility::sparseFieldsFor($entity, $query);
             $items[] = $this->serializeEntityWithHiddenFields(
                 $entity,
                 $sparseFields,
@@ -126,37 +131,6 @@ final readonly class ResourceSerializer implements ResourceSerializerInterface
                 'displayLabel' => $entity->displayLabel(),
             ],
         );
-    }
-
-    /**
-     * @return array<string, true>
-     */
-    private function resolveHiddenFields(string $entityType, string $bundle): array
-    {
-        if ($this->schemaRegistry === null) {
-            return [];
-        }
-
-        $hidden = [];
-        foreach ($this->schemaRegistry->listFieldInstances($entityType, $bundle) as $instance) {
-            if (!$instance->apiVisible) {
-                $hidden[$instance->fieldName] = true;
-            }
-        }
-
-        return $hidden;
-    }
-
-    /**
-     * @return list<string>
-     */
-    private function resolveSparseFields(EntityRecord $entity, ApiQuery $query): array
-    {
-        $resourceType = sprintf('%s--%s', $entity->entityType, $entity->bundle);
-
-        return $query->sparseFields[$resourceType]
-            ?? $query->sparseFields[$entity->bundle]
-            ?? [];
     }
 
     private function buildPageLink(string $basePath, ApiQuery $query, int $limit, int $offset): string
