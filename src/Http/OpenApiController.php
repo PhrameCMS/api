@@ -27,11 +27,16 @@ final readonly class OpenApiController
     public function __construct(
         private OpenApiGeneratorInterface $openApiGenerator,
         private ApiResponder $responder,
+        private bool $publicOpenApi = true,
     ) {}
 
     public function show(ServerRequestInterface $request): ResponseInterface
     {
         try {
+            if (!$this->publicOpenApi) {
+                $this->responder->resolveActor($request);
+            }
+
             $spec = $this->openApiGenerator->generate();
             $normalized = $this->normalizeEmptyObjectMaps($spec);
 

@@ -210,11 +210,13 @@ final class OpenApiAndModuleTest extends TestCase
         self::assertInstanceOf(stdClass::class, $objArticleFields);
         self::assertInstanceOf(stdClass::class, $objArticleFields->properties ?? null);
 
-        // 2. Attach `title` (required) and `summary` (optional) -> live HTTP response immediately updates
+        // 2. Attach `title` (required), `summary` (optional), and `internal_secret` (api_visible: false) -> live HTTP response updates & omits hidden field
         $operationBus->execute(new OperationRequest('field_storage.create', ['entity_type' => 'node', 'name' => 'title', 'type' => 'string'], $ctx));
         $operationBus->execute(new OperationRequest('field_storage.create', ['entity_type' => 'node', 'name' => 'summary', 'type' => 'text'], $ctx));
+        $operationBus->execute(new OperationRequest('field_storage.create', ['entity_type' => 'node', 'name' => 'internal_secret', 'type' => 'string'], $ctx));
         $operationBus->execute(new OperationRequest('field_instance.attach', ['entity_type' => 'node', 'bundle' => 'article', 'field_name' => 'title', 'label' => 'Title', 'required' => true], $ctx));
         $operationBus->execute(new OperationRequest('field_instance.attach', ['entity_type' => 'node', 'bundle' => 'article', 'field_name' => 'summary', 'label' => 'Summary', 'required' => false], $ctx));
+        $operationBus->execute(new OperationRequest('field_instance.attach', ['entity_type' => 'node', 'bundle' => 'article', 'field_name' => 'internal_secret', 'label' => 'Internal Secret', 'required' => true, 'api_visible' => false], $ctx));
 
         $updatedRes = $httpKernel->handle($psr17->createServerRequest('GET', '/api/v1/openapi.json'));
         self::assertSame(200, $updatedRes->getStatusCode());
@@ -233,6 +235,7 @@ final class OpenApiAndModuleTest extends TestCase
         $articleProps = TestApiHarness::arr($articleFields['properties']);
         self::assertArrayHasKey('title', $articleProps);
         self::assertArrayHasKey('summary', $articleProps);
+        self::assertArrayNotHasKey('internal_secret', $articleProps);
         self::assertSame(['title'], $articleFields['required']);
 
         $paths = TestApiHarness::arr($updated['paths']);
@@ -261,6 +264,57 @@ final class OpenApiAndModuleTest extends TestCase
         $unauth = $httpKernel->handle($psr17->createServerRequest('GET', '/api/v1/openapi.json'));
         self::assertSame(401, $unauth->getStatusCode());
         self::assertSame('application/problem+json', $unauth->getHeaderLine('Content-Type'));
+
+        // Private OpenAPI ALSO fails closed with 401 when UserModule / BearerAuthMiddleware is omitted
+        $standalonePrivateKernel = new Kernel([
+            new DatabaseModule('memory'),
+            new ConfigModule(),
+            new RoutingModule(),
+            new EntityModule(),
+            new ApiModule(publicOpenApi: false),
+        ]);
+        $standalonePrivateKernel->boot();
+        $standaloneHttp = $standalonePrivateKernel->container()->get(HttpKernel::class);
+        self::assertInstanceOf(HttpKernel::class, $standaloneHttp);
+
+        $standaloneUnauth = $standaloneHttp->handle($psr17->createServerRequest('GET', '/api/v1/openapi.json'));
+        self::assertSame(401, $standaloneUnauth->getStatusCode());
+        self::assertSame('application/problem+json', $standaloneUnauth->getHeaderLine('Content-Type'));
+        self::assertSame('Bearer', $standaloneUnauth->getHeaderLine('WWW-Authenticate'));
+
+        // Authenticated request with actor attribute succeeds on private OpenApiController
+        $actor = new class implements ActorInterface {
+            public function id(): string
+            {
+                return 'api_reader';
+            }
+
+            public function type(): ActorType
+            {
+                return ActorType::Human;
+            }
+
+            public function scopes(): array
+            {
+                return [];
+            }
+
+            public function onBehalfOf(): ?string
+            {
+                return null;
+            }
+
+            public function sessionId(): ?string
+            {
+                return null;
+            }
+        };
+        $standaloneAuth = $standaloneHttp->handle(
+            $psr17->createServerRequest('GET', '/api/v1/openapi.json')
+                ->withAttribute(ApiResponder::ACTOR_ATTRIBUTE, $actor),
+        );
+        self::assertSame(200, $standaloneAuth->getStatusCode());
+        self::assertSame('application/json', $standaloneAuth->getHeaderLine('Content-Type'));
 
         // Direct OpenApiController failure mapping
         $failingGenerator = new class implements OpenApiGeneratorInterface {
