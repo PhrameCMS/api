@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PhrameCms\Api\Http;
 
+use InvalidArgumentException;
 use PhrameCms\Api\Contract\QueryParserInterface;
 use PhrameCms\Api\Contract\ResourceSerializerInterface;
 use PhrameCms\Api\Document\JsonApiDocument;
@@ -29,6 +30,10 @@ use Throwable;
 
 final readonly class ContentController
 {
+    public const int DEFAULT_MAX_RESOLVED_INCLUDES = 100;
+    private const int MAX_ENTITY_ID_LENGTH = 64;
+    private const string ENTITY_REFERENCE_FIELD_TYPE = 'entity_reference';
+
     /** @var list<string> */
     private const array PUBLIC_REDACTED_QUERY_FIELDS = [
         'createdby',
@@ -44,7 +49,15 @@ final readonly class ContentController
         private ApiResponder $responder,
         private ?EntitySchemaRegistryInterface $schemaRegistry = null,
         private ?PolicyEnforcerInterface $policyEnforcer = null,
-    ) {}
+        private int $maxResolvedIncludes = self::DEFAULT_MAX_RESOLVED_INCLUDES,
+    ) {
+        if ($maxResolvedIncludes < 1) {
+            throw new InvalidArgumentException(sprintf(
+                'Max resolved includes must be at least 1, got %d.',
+                $maxResolvedIncludes,
+            ));
+        }
+    }
 
     public function list(ServerRequestInterface $request): ResponseInterface
     {
@@ -193,10 +206,10 @@ final readonly class ContentController
                 $this->resolveSparseFieldsFor($record, $query),
             );
 
-            $selfPath = sprintf('/api/v1/content/%s/%s/%s', $entityType, $bundle, $record->id);
+            $selfPath = sprintf('/api/v1/content/%s/%s/%s', $entityType, $bundle, rawurlencode($record->id));
             $meta = [
                 'dryRun' => $result->dryRun,
-                'diff' => $result->data['diff'] ?? null,
+                'diff' => $this->redactDiff($result->data['diff'] ?? null, $entityType, $bundle),
             ];
 
             if ($result->dryRun) {
@@ -243,9 +256,7 @@ final readonly class ContentController
                 );
             }
 
-            if ($isAnonymous) {
-                $this->assertBundleReadAccess($context, $entityType, $bundle, 'entity.get', isAnonymous: true);
-            }
+            $this->assertBundleReadAccess($context, $entityType, $bundle, 'entity.get', isAnonymous: $isAnonymous);
 
             try {
                 $result = $this->operationBus->execute(new OperationRequest(
@@ -265,6 +276,10 @@ final readonly class ContentController
                         headers: ['WWW-Authenticate' => 'Bearer'],
                         previous: $e,
                     );
+                }
+
+                if ($this->policyEnforcer !== null && $this->isCrossBundleReadDenial($e, $entityType, $bundle)) {
+                    throw EntityNotFoundException::forId($id);
                 }
 
                 throw $e;
@@ -357,7 +372,7 @@ final readonly class ContentController
                     data: $resource,
                     meta: [
                         'dryRun' => $result->dryRun,
-                        'diff' => $result->data['diff'] ?? null,
+                        'diff' => $this->redactDiff($result->data['diff'] ?? null, $entityType, $bundle),
                     ],
                     links: ['self' => $request->getUri()->getPath()],
                 ),
@@ -399,7 +414,7 @@ final readonly class ContentController
                         'id' => $result->data['id'] ?? $id,
                         'deleted' => $result->data['deleted'] ?? !$result->dryRun,
                         'dryRun' => $result->dryRun,
-                        'diff' => $result->data['diff'] ?? null,
+                        'diff' => $this->redactDiff($result->data['diff'] ?? null, $entityType, $bundle),
                     ],
                 ),
                 request: $request,
@@ -418,13 +433,30 @@ final readonly class ContentController
             $bundle = $this->responder->requireRouteParam($request, 'bundle');
             $id = $this->responder->requireRouteParam($request, 'id');
 
-            $result = $this->operationBus->execute(new OperationRequest(
-                operation: 'entity.revisions',
-                input: ['id' => $id],
+            $this->assertBundlePermission(
                 context: $context,
-            ));
+                entityType: $entityType,
+                bundle: $bundle,
+                operation: 'entity.revisions',
+                permission: sprintf('entity.%s.%s.read', $entityType, $bundle),
+            );
+
+            try {
+                $result = $this->operationBus->execute(new OperationRequest(
+                    operation: 'entity.revisions',
+                    input: ['id' => $id],
+                    context: $context,
+                ));
+            } catch (AuthorizationException $e) {
+                if ($this->policyEnforcer !== null && $this->isCrossBundleReadDenial($e, $entityType, $bundle)) {
+                    throw EntityNotFoundException::forId($id);
+                }
+
+                throw $e;
+            }
 
             $rawRevisions = $result->data['revisions'] ?? [];
+            $hiddenFields = $this->resolveHiddenFields($entityType, $bundle);
             $resources = [];
 
             if (is_array($rawRevisions)) {
@@ -448,6 +480,10 @@ final readonly class ContentController
 
                     $attributes = $revision;
                     unset($attributes['revisionId']);
+
+                    if ($hiddenFields !== [] && is_array($attributes['fields'] ?? null)) {
+                        $attributes['fields'] = array_diff_key($attributes['fields'], $hiddenFields);
+                    }
 
                     /** @var array<string, mixed> $typedAttributes */
                     $typedAttributes = [];
@@ -524,7 +560,7 @@ final readonly class ContentController
                     data: $resource,
                     meta: [
                         'dryRun' => $result->dryRun,
-                        'diff' => $result->data['diff'] ?? null,
+                        'diff' => $this->redactDiff($result->data['diff'] ?? null, $entityType, $bundle),
                     ],
                 ),
                 request: $request,
@@ -559,8 +595,8 @@ final readonly class ContentController
 
         /** @var array<string, ?EntityRecord> $cache */
         $cache = [];
-        /** @var array<string, array<string, true>> $hiddenFieldsCache */
-        $hiddenFieldsCache = [];
+        /** @var array<string, ?array<string, true>> $includeableFieldsCache */
+        $includeableFieldsCache = [];
         /** @var array<string, ResourceObject> $includedByKey */
         $includedByKey = [];
         /** @var array<string, array<string, mixed>> $relationshipsById */
@@ -568,15 +604,19 @@ final readonly class ContentController
 
         foreach ($records as $record) {
             $bundleKey = $record->entityType . '.' . $record->bundle;
-            if (!array_key_exists($bundleKey, $hiddenFieldsCache)) {
-                $hiddenFieldsCache[$bundleKey] = $this->resolveHiddenFields($record->entityType, $record->bundle);
+            if (!array_key_exists($bundleKey, $includeableFieldsCache)) {
+                $includeableFieldsCache[$bundleKey] = $this->resolveIncludeableFields($record->entityType, $record->bundle);
             }
-            $hiddenFields = $hiddenFieldsCache[$bundleKey];
+            $includeableFields = $includeableFieldsCache[$bundleKey];
 
             $recordRelationships = [];
 
             foreach ($query->include as $relationName) {
-                if (isset($hiddenFields[$relationName]) || !array_key_exists($relationName, $record->fields)) {
+                if (!array_key_exists($relationName, $record->fields)) {
+                    continue;
+                }
+
+                if ($includeableFields !== null && !isset($includeableFields[$relationName])) {
                     continue;
                 }
 
@@ -664,6 +704,14 @@ final readonly class ContentController
             return $cache[$id];
         }
 
+        if (strlen($id) > self::MAX_ENTITY_ID_LENGTH) {
+            return null;
+        }
+
+        if (count($cache) >= $this->maxResolvedIncludes) {
+            return null;
+        }
+
         try {
             $result = $this->operationBus->execute(new OperationRequest(
                 operation: 'entity.get',
@@ -675,7 +723,7 @@ final readonly class ContentController
             $cache[$id] = $record;
 
             return $record;
-        } catch (EntityNotFoundException) {
+        } catch (EntityNotFoundException|ValidationException) {
             $cache[$id] = null;
 
             return null;
@@ -688,6 +736,102 @@ final readonly class ContentController
 
             throw $e;
         }
+    }
+
+    /**
+     * Resolves visible `entity_reference` field names eligible for `?include=` sideloading.
+     *
+     * @return ?array<string, true> Null when no schema registry is configured
+     */
+    private function resolveIncludeableFields(string $entityType, string $bundle): ?array
+    {
+        if ($this->schemaRegistry === null) {
+            return null;
+        }
+
+        $allowed = [];
+        foreach ($this->schemaRegistry->listFieldInstances($entityType, $bundle) as $instance) {
+            if (!$instance->apiVisible) {
+                continue;
+            }
+
+            $storage = $this->schemaRegistry->getFieldStorage($entityType, $instance->fieldName);
+            if ($storage !== null && $storage->type === self::ENTITY_REFERENCE_FIELD_TYPE) {
+                $allowed[$instance->fieldName] = true;
+            }
+        }
+
+        return $allowed;
+    }
+
+    private function redactDiff(mixed $diff, string $entityType, string $bundle): mixed
+    {
+        if (!is_array($diff)) {
+            return $diff;
+        }
+
+        $hiddenFields = $this->resolveHiddenFields($entityType, $bundle);
+        if ($hiddenFields === []) {
+            return $diff;
+        }
+
+        foreach (['before', 'after'] as $side) {
+            $snapshot = $diff[$side] ?? null;
+            if (!is_array($snapshot) || !is_array($snapshot['fields'] ?? null)) {
+                continue;
+            }
+
+            $snapshot['fields'] = array_diff_key($snapshot['fields'], $hiddenFields);
+            $diff[$side] = $snapshot;
+        }
+
+        return $diff;
+    }
+
+    private function assertBundlePermission(
+        ExecutionContext $context,
+        string $entityType,
+        string $bundle,
+        string $operation,
+        string $permission,
+    ): void {
+        if ($this->policyEnforcer === null) {
+            return;
+        }
+
+        $this->policyEnforcer->assertAllowed(
+            actor: $context->actor,
+            operation: $operation,
+            requiredPermissions: [$permission],
+            context: [
+                'entity_type' => $entityType,
+                'bundle' => $bundle,
+                'dryRun' => $context->dryRun,
+                'correlationId' => $context->correlationId,
+            ],
+        );
+    }
+
+    private function isCrossBundleReadDenial(
+        AuthorizationException $exception,
+        string $entityType,
+        string $bundle,
+    ): bool {
+        $required = $exception->requiredPermissions();
+        if ($required === []) {
+            return false;
+        }
+
+        $expectedRead = sprintf('entity.%s.%s.read', $entityType, $bundle);
+        $expectedReadPublished = sprintf('entity.%s.%s.read_published', $entityType, $bundle);
+
+        foreach ($required as $permission) {
+            if ($permission === $expectedRead || $permission === $expectedReadPublished) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**

@@ -14,6 +14,8 @@ final readonly class QueryParser implements QueryParserInterface
 {
     public const int DEFAULT_LIMIT = 50;
     public const int DEFAULT_MAX_LIMIT = 100;
+    public const int DEFAULT_MAX_SORT_CLAUSES = 10;
+    public const int DEFAULT_MAX_INCLUDES = 10;
 
     /** @var list<string> */
     private const array ALLOWED_TOP_LEVEL_PARAMS = [
@@ -41,6 +43,8 @@ final readonly class QueryParser implements QueryParserInterface
     public function __construct(
         private int $defaultLimit = self::DEFAULT_LIMIT,
         private int $maxLimit = self::DEFAULT_MAX_LIMIT,
+        private int $maxSortClauses = self::DEFAULT_MAX_SORT_CLAUSES,
+        private int $maxIncludes = self::DEFAULT_MAX_INCLUDES,
     ) {
         if ($defaultLimit < 1) {
             throw new InvalidArgumentException(sprintf('Default limit must be at least 1, got %d.', $defaultLimit));
@@ -52,6 +56,14 @@ final readonly class QueryParser implements QueryParserInterface
                 $maxLimit,
                 $defaultLimit,
             ));
+        }
+
+        if ($maxSortClauses < 1) {
+            throw new InvalidArgumentException(sprintf('Max sort clauses must be at least 1, got %d.', $maxSortClauses));
+        }
+
+        if ($maxIncludes < 1) {
+            throw new InvalidArgumentException(sprintf('Max includes must be at least 1, got %d.', $maxIncludes));
         }
     }
 
@@ -193,6 +205,16 @@ final readonly class QueryParser implements QueryParserInterface
                 'field' => $field,
                 'direction' => $direction,
             ];
+        }
+
+        if (count($clauses) > $this->maxSortClauses) {
+            $errors[] = new ValidationError(
+                'sort',
+                sprintf('Query parameter "sort" supports at most %d sort clauses, got %d.', $this->maxSortClauses, count($clauses)),
+                'maxItems',
+            );
+
+            return [];
         }
 
         return $clauses;
@@ -373,6 +395,16 @@ final readonly class QueryParser implements QueryParserInterface
                 $seen[$relation] = true;
                 $include[] = $relation;
             }
+        }
+
+        if (count($include) > $this->maxIncludes) {
+            $errors[] = new ValidationError(
+                'include',
+                sprintf('Query parameter "include" supports at most %d relationships, got %d.', $this->maxIncludes, count($include)),
+                'maxItems',
+            );
+
+            return [];
         }
 
         return $include;
