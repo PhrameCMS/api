@@ -4,10 +4,18 @@ declare(strict_types=1);
 
 namespace PhrameCms\Api\Tests\Http;
 
+use InvalidArgumentException;
+use PhrameCms\Api\Contract\QueryParserInterface;
+use PhrameCms\Api\Contract\ResourceSerializerInterface;
+use PhrameCms\Api\Http\ContentController;
+use PhrameCms\Api\Http\Support\ApiResponder;
 use PhrameCms\Core\Contract\ActorInterface;
+use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\OperationRequest;
 use PhrameCms\Core\Security\ActorType;
+use PhrameCms\Entity\Contract\EntitySchemaRegistryInterface;
+use PhrameCms\Routing\HttpKernel;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ResponseInterface;
 
@@ -1021,6 +1029,278 @@ final class ContentControllerTest extends TestCase
         self::assertSame(200, $deleteAfterUnlink->getStatusCode());
         self::assertTrue(TestApiHarness::arr(TestApiHarness::decodeJson($deleteAfterUnlink)['meta'])['deleted']);
         self::assertSame(404, $harness->request('GET', '/api/v1/content/profile/author/auth_ref', $adminToken)->getStatusCode());
+    }
+
+    public function testHiddenApiVisibleFieldsAreRedactedInRevisionsAndMutationDiffs(): void
+    {
+        $harness = new TestApiHarness();
+        $this->seedContentSchema($harness);
+
+        $ctx = $this->adminContext('seed-hidden-field');
+        $harness->operationBus->execute(new OperationRequest(
+            operation: 'field_storage.create',
+            input: ['entity_type' => 'node', 'name' => 'secret_note', 'type' => 'string'],
+            context: $ctx,
+        ));
+        $harness->operationBus->execute(new OperationRequest(
+            operation: 'field_instance.attach',
+            input: [
+                'entity_type' => 'node',
+                'bundle' => 'article',
+                'field_name' => 'secret_note',
+                'label' => 'Secret Note',
+                'required' => false,
+                'api_visible' => false,
+            ],
+            context: $ctx,
+        ));
+
+        $adminToken = $harness->issueToken('admin_token', ['*']);
+
+        // 1. Create (live + dry_run): meta.diff.after.fields must redact secret_note
+        $dryCreate = $harness->request('POST', '/api/v1/content/node/article?dry_run=true', $adminToken, [
+            'fields' => ['title' => 'Dry Secret', 'slug' => 'dry-secret', 'secret_note' => 'TOP-SECRET-DRY'],
+        ]);
+        self::assertSame(200, $dryCreate->getStatusCode());
+        $dryCreateDiff = TestApiHarness::arr(TestApiHarness::arr(TestApiHarness::decodeJson($dryCreate)['meta'])['diff']);
+        $dryCreateAfterFields = TestApiHarness::arr(TestApiHarness::arr($dryCreateDiff['after'])['fields']);
+        self::assertArrayHasKey('title', $dryCreateAfterFields);
+        self::assertArrayNotHasKey('secret_note', $dryCreateAfterFields);
+
+        $liveCreate = $harness->request('POST', '/api/v1/content/node/article', $adminToken, [
+            'id' => 'art_hidden_1',
+            'fields' => ['title' => 'Live Secret', 'slug' => 'live-secret', 'secret_note' => 'TOP-SECRET-V1'],
+        ]);
+        self::assertSame(201, $liveCreate->getStatusCode());
+        $createDiff = TestApiHarness::arr(TestApiHarness::arr(TestApiHarness::decodeJson($liveCreate)['meta'])['diff']);
+        $createAfterFields = TestApiHarness::arr(TestApiHarness::arr($createDiff['after'])['fields']);
+        self::assertArrayNotHasKey('secret_note', $createAfterFields);
+
+        // 2. Update (dry_run + live): meta.diff.before.fields & after.fields must redact secret_note
+        $dryUpdate = $harness->request('PATCH', '/api/v1/content/node/article/art_hidden_1?dry_run=true', $adminToken, [
+            'fields' => ['title' => 'Updated Dry', 'secret_note' => 'TOP-SECRET-V2-DRY'],
+        ]);
+        self::assertSame(200, $dryUpdate->getStatusCode());
+        $dryUpdateDiff = TestApiHarness::arr(TestApiHarness::arr(TestApiHarness::decodeJson($dryUpdate)['meta'])['diff']);
+        self::assertArrayNotHasKey('secret_note', TestApiHarness::arr(TestApiHarness::arr($dryUpdateDiff['before'])['fields']));
+        self::assertArrayNotHasKey('secret_note', TestApiHarness::arr(TestApiHarness::arr($dryUpdateDiff['after'])['fields']));
+
+        $liveUpdate = $harness->request('PATCH', '/api/v1/content/node/article/art_hidden_1', $adminToken, [
+            'fields' => ['title' => 'Updated Live', 'secret_note' => 'TOP-SECRET-V2'],
+        ]);
+        self::assertSame(200, $liveUpdate->getStatusCode());
+        $liveUpdateDiff = TestApiHarness::arr(TestApiHarness::arr(TestApiHarness::decodeJson($liveUpdate)['meta'])['diff']);
+        self::assertArrayNotHasKey('secret_note', TestApiHarness::arr(TestApiHarness::arr($liveUpdateDiff['before'])['fields']));
+        self::assertArrayNotHasKey('secret_note', TestApiHarness::arr(TestApiHarness::arr($liveUpdateDiff['after'])['fields']));
+
+        // 3. Transition: meta.diff.before.fields & after.fields must redact secret_note
+        $transitionRes = $harness->request('POST', '/api/v1/content/node/article/art_hidden_1/transitions', $adminToken, [
+            'state' => 'published',
+        ]);
+        self::assertSame(200, $transitionRes->getStatusCode());
+        $transitionDiff = TestApiHarness::arr(TestApiHarness::arr(TestApiHarness::decodeJson($transitionRes)['meta'])['diff']);
+        self::assertArrayNotHasKey('secret_note', TestApiHarness::arr(TestApiHarness::arr($transitionDiff['before'])['fields']));
+        self::assertArrayNotHasKey('secret_note', TestApiHarness::arr(TestApiHarness::arr($transitionDiff['after'])['fields']));
+
+        // 4. GET /revisions: every historical revision must redact secret_note while preserving visible fields
+        $revisionsRes = $harness->request('GET', '/api/v1/content/node/article/art_hidden_1/revisions', $adminToken);
+        self::assertSame(200, $revisionsRes->getStatusCode());
+        $revisionsData = TestApiHarness::arr(TestApiHarness::decodeJson($revisionsRes)['data']);
+        self::assertCount(3, $revisionsData);
+        foreach ($revisionsData as $rawRev) {
+            $revFields = TestApiHarness::arr(TestApiHarness::arr(TestApiHarness::arr($rawRev)['attributes'])['fields']);
+            self::assertArrayHasKey('title', $revFields);
+            self::assertArrayNotHasKey('secret_note', $revFields);
+        }
+
+        // 5. Delete (dry_run + live): meta.diff.before.fields must redact secret_note
+        $dryDelete = $harness->request('DELETE', '/api/v1/content/node/article/art_hidden_1?dry_run=true', $adminToken);
+        self::assertSame(200, $dryDelete->getStatusCode());
+        $dryDeleteDiff = TestApiHarness::arr(TestApiHarness::arr(TestApiHarness::decodeJson($dryDelete)['meta'])['diff']);
+        self::assertArrayNotHasKey('secret_note', TestApiHarness::arr(TestApiHarness::arr($dryDeleteDiff['before'])['fields']));
+
+        $liveDelete = $harness->request('DELETE', '/api/v1/content/node/article/art_hidden_1', $adminToken);
+        self::assertSame(200, $liveDelete->getStatusCode());
+        $liveDeleteDiff = TestApiHarness::arr(TestApiHarness::arr(TestApiHarness::decodeJson($liveDelete)['meta'])['diff']);
+        self::assertArrayNotHasKey('secret_note', TestApiHarness::arr(TestApiHarness::arr($liveDeleteDiff['before'])['fields']));
+    }
+
+    public function testAuthenticatedGetAndRevisionsCloseCrossBundleReadOracle(): void
+    {
+        $harness = new TestApiHarness();
+        $this->seedContentSchema($harness);
+        $this->seedAlternativeScopeBundles($harness);
+
+        $adminToken = $harness->issueToken('admin_token', ['*']);
+        $noPermToken = $harness->issueToken('no_perm', ['config.read']);
+        $articleOnlyReader = $harness->issueToken('article_reader', ['entity.node.article.read']);
+
+        self::assertSame(201, $harness->request('POST', '/api/v1/content/media/article', $adminToken, [
+            'id' => 'media_secret_1',
+            'fields' => ['title' => 'Private Media Item'],
+        ])->getStatusCode());
+
+        // 1. Authenticated actor with ZERO entity permissions probing via node/article:
+        //    MUST receive 403 citing ONLY node.article (never leaking media.article or whether ID exists)
+        foreach ([
+            '/api/v1/content/node/article/media_secret_1',
+            '/api/v1/content/node/article/does_not_exist',
+            '/api/v1/content/node/article/media_secret_1/revisions',
+            '/api/v1/content/node/article/does_not_exist/revisions',
+        ] as $probePath) {
+            $res = $harness->request('GET', $probePath, $noPermToken);
+            self::assertSame(403, $res->getStatusCode(), $probePath);
+            $detail = TestApiHarness::str(TestApiHarness::decodeJson($res)['detail']);
+            self::assertStringContainsString('entity.node.article.read', $detail, $probePath);
+            self::assertStringNotContainsString('media.article', $detail, $probePath);
+        }
+
+        // 2. Authenticated actor with read access ONLY on node/article probing a media/article ID:
+        //    MUST receive 404 Not Found (identical to missing ID; zero bundle-name leak)
+        $crossBundleGet = $harness->request('GET', '/api/v1/content/node/article/media_secret_1', $articleOnlyReader);
+        $this->assertScopedNotFoundResponse($crossBundleGet, 'media.article');
+
+        $crossBundleRevs = $harness->request('GET', '/api/v1/content/node/article/media_secret_1/revisions', $articleOnlyReader);
+        $this->assertScopedNotFoundResponse($crossBundleRevs, 'media.article');
+    }
+
+    public function testIncludesIgnoreNonReferenceFieldsAndEnforceCaps(): void
+    {
+        $harness = new TestApiHarness();
+        $this->seedContentSchema($harness);
+
+        $ctx = $this->adminContext('seed-long-body');
+        $harness->operationBus->execute(new OperationRequest(
+            operation: 'field_storage.create',
+            input: ['entity_type' => 'node', 'name' => 'body', 'type' => 'text'],
+            context: $ctx,
+        ));
+        $harness->operationBus->execute(new OperationRequest(
+            operation: 'field_instance.attach',
+            input: [
+                'entity_type' => 'node',
+                'bundle' => 'article',
+                'field_name' => 'body',
+                'label' => 'Body',
+                'required' => false,
+            ],
+            context: $ctx,
+        ));
+
+        $adminToken = $harness->issueToken('admin_token', ['*']);
+
+        foreach (['tag_cap_1', 'tag_cap_2', 'tag_cap_3'] as $tagId) {
+            self::assertSame(201, $harness->request('POST', '/api/v1/content/taxonomy/tag', $adminToken, [
+                'id' => $tagId,
+                'fields' => ['label' => $tagId],
+            ])->getStatusCode());
+        }
+
+        $longBody = str_repeat('Long article body text exceeding 64 characters. ', 5);
+        self::assertSame(201, $harness->request('POST', '/api/v1/content/node/article', $adminToken, [
+            'id' => 'art_body_1',
+            'fields' => [
+                'title' => 'Long Body Article',
+                'slug' => 'long-body-article',
+                'body' => $longBody,
+                'tags' => ['tag_cap_1', 'tag_cap_2', 'tag_cap_3'],
+            ],
+        ])->getStatusCode());
+
+        // 1. ?include=body on >64-char non-reference field MUST return 200 without calling entity.get or throwing 422
+        $bodyIncludeRes = $harness->request('GET', '/api/v1/content/node/article/art_body_1?include=body', $adminToken);
+        self::assertSame(200, $bodyIncludeRes->getStatusCode());
+        $bodyIncludeJson = TestApiHarness::decodeJson($bodyIncludeRes);
+        self::assertArrayNotHasKey('included', $bodyIncludeJson);
+        self::assertArrayNotHasKey('relationships', TestApiHarness::arr($bodyIncludeJson['data']));
+
+        // 2. Exceeding default QueryParser caps (>10 includes or >10 sort clauses) returns 422
+        $tooManyIncludes = $harness->request(
+            'GET',
+            '/api/v1/content/node/article?include=a,b,c,d,e,f,g,h,i,j,k',
+            $adminToken,
+        );
+        self::assertSame(422, $tooManyIncludes->getStatusCode());
+
+        $tooManySorts = $harness->request(
+            'GET',
+            '/api/v1/content/node/article?sort=a,b,c,d,e,f,g,h,i,j,k',
+            $adminToken,
+        );
+        self::assertSame(422, $tooManySorts->getStatusCode());
+
+        // 3. ContentController $maxResolvedIncludes cap bounds total sideloaded entities per request
+        $container = $harness->kernel->container();
+        $queryParser = $container->get(QueryParserInterface::class);
+        $serializer = $container->get(ResourceSerializerInterface::class);
+        $responder = $container->get(ApiResponder::class);
+        $schemaRegistry = $container->get(EntitySchemaRegistryInterface::class);
+        $policyEnforcer = $container->get(PolicyEnforcerInterface::class);
+        assert($queryParser instanceof QueryParserInterface);
+        assert($serializer instanceof ResourceSerializerInterface);
+        assert($responder instanceof ApiResponder);
+        assert($schemaRegistry instanceof EntitySchemaRegistryInterface);
+        assert($policyEnforcer instanceof PolicyEnforcerInterface);
+
+        try {
+            new ContentController(
+                operationBus: $harness->operationBus,
+                queryParser: $queryParser,
+                serializer: $serializer,
+                responder: $responder,
+                schemaRegistry: $schemaRegistry,
+                policyEnforcer: $policyEnforcer,
+                maxResolvedIncludes: 0,
+            );
+            self::fail('Expected InvalidArgumentException for maxResolvedIncludes: 0.');
+        } catch (InvalidArgumentException $e) {
+            self::assertStringContainsString('Max resolved includes', $e->getMessage());
+        }
+
+        $cappedController = new ContentController(
+            operationBus: $harness->operationBus,
+            queryParser: $queryParser,
+            serializer: $serializer,
+            responder: $responder,
+            schemaRegistry: $schemaRegistry,
+            policyEnforcer: $policyEnforcer,
+            maxResolvedIncludes: 2,
+        );
+
+        $cappedReq = $harness->psr17
+            ->createServerRequest('GET', '/api/v1/content/node/article/art_body_1')
+            ->withQueryParams(['include' => 'tags'])
+            ->withAttribute(ApiResponder::ACTOR_ATTRIBUTE, $this->adminContext('capped')->actor)
+            ->withAttribute(HttpKernel::ROUTE_PARAMS_ATTRIBUTE, [
+                'entity_type' => 'node',
+                'bundle' => 'article',
+                'id' => 'art_body_1',
+            ]);
+
+        $cappedRes = $cappedController->get($cappedReq);
+        self::assertSame(200, $cappedRes->getStatusCode());
+        $cappedJson = TestApiHarness::decodeJson($cappedRes);
+        self::assertCount(2, TestApiHarness::arr($cappedJson['included']));
+    }
+
+    public function testCreatePercentEncodesReservedCharactersInLocationAndSelfLink(): void
+    {
+        $harness = new TestApiHarness();
+        $this->seedContentSchema($harness);
+        $adminToken = $harness->issueToken('admin_token', ['*']);
+
+        $customId = 'art 1/2?q=3#frag';
+        $res = $harness->request('POST', '/api/v1/content/node/article', $adminToken, [
+            'id' => $customId,
+            'fields' => ['title' => 'Encoded ID', 'slug' => 'encoded-id'],
+        ]);
+
+        self::assertSame(201, $res->getStatusCode());
+        $expectedPath = '/api/v1/content/node/article/art%201%2F2%3Fq%3D3%23frag';
+        self::assertSame($expectedPath, $res->getHeaderLine('Location'));
+        $json = TestApiHarness::decodeJson($res);
+        self::assertSame($expectedPath, TestApiHarness::arr($json['links'])['self']);
+        self::assertSame($customId, TestApiHarness::arr($json['data'])['id']);
     }
 
     private function assertScopedNotFoundResponse(ResponseInterface $response, string $forbiddenLeakNeedle): void

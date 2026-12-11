@@ -318,4 +318,50 @@ final class QueryParserTest extends TestCase
             self::assertCount(2, $e->errors());
         }
     }
+
+    public function testEnforcesConfigurableSortAndIncludeCaps(): void
+    {
+        $parser = new QueryParser(defaultLimit: 10, maxLimit: 50, maxSortClauses: 2, maxIncludes: 2);
+
+        // At boundary -> succeeds (duplicates in include are deduplicated before cap check)
+        $atCap = $parser->parse([
+            'sort' => 'title,-createdAt',
+            'include' => 'author,tags,author',
+        ]);
+        self::assertCount(2, $atCap->sort);
+        self::assertSame(['author', 'tags'], $atCap->include);
+
+        // Exceeding sort & include caps -> ValidationException with maxItems
+        try {
+            $parser->parse([
+                'sort' => 'title,-createdAt,slug',
+                'include' => 'author,tags,category',
+            ]);
+            self::fail('Expected ValidationException when exceeding sort and include caps.');
+        } catch (ValidationException $e) {
+            $errorsByPath = $e->validationResult()->errorsByPath();
+            self::assertArrayHasKey('sort', $errorsByPath);
+            self::assertArrayHasKey('include', $errorsByPath);
+            foreach ($e->errors() as $error) {
+                self::assertSame('maxItems', $error->keyword);
+            }
+        }
+    }
+
+    public function testConstructorRejectsInvalidSortAndIncludeCaps(): void
+    {
+        try {
+            new QueryParser(maxSortClauses: 0);
+            self::fail('Expected InvalidArgumentException for maxSortClauses: 0.');
+        } catch (InvalidArgumentException $e) {
+            self::assertStringContainsString('Max sort clauses', $e->getMessage());
+        }
+
+        try {
+            new QueryParser(maxIncludes: 0);
+            self::fail('Expected InvalidArgumentException for maxIncludes: 0.');
+        } catch (InvalidArgumentException $e) {
+            self::assertStringContainsString('Max includes', $e->getMessage());
+        }
+    }
 }
