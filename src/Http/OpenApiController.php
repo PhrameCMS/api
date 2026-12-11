@@ -44,6 +44,7 @@ final readonly class OpenApiController
                 payload: $normalized,
                 request: $request,
                 status: 200,
+                headers: $this->publicOpenApi ? [] : ['Cache-Control' => ApiResponder::AUTHENTICATED_CACHE_CONTROL],
             );
         } catch (Throwable $e) {
             return $this->responder->fromThrowable($e, $request);
@@ -62,7 +63,13 @@ final readonly class OpenApiController
                 continue;
             }
 
-            if ($value === [] && is_string($key) && in_array($key, self::OBJECT_MAP_KEYS, true)) {
+            if ($key === 'security' && array_is_list($value)) {
+                $normalizedSecurity = [];
+                foreach ($value as $requirement) {
+                    $normalizedSecurity[] = $requirement === [] ? new stdClass() : $requirement;
+                }
+                $data[$key] = $normalizedSecurity;
+            } elseif ($value === [] && is_string($key) && in_array($key, self::OBJECT_MAP_KEYS, true)) {
                 $data[$key] = new stdClass();
             } else {
                 $data[$key] = $this->normalizeEmptyObjectMaps($value);

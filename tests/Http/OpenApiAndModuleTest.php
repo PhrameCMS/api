@@ -169,6 +169,7 @@ final class OpenApiAndModuleTest extends TestCase
         );
         self::assertSame(200, $initialRes->getStatusCode());
         self::assertSame('application/json', $initialRes->getHeaderLine('Content-Type'));
+        self::assertSame('', $initialRes->getHeaderLine('Cache-Control'));
         self::assertSame('openapi-corr-1', $initialRes->getHeaderLine('X-Correlation-Id'));
 
         $rawInitial = (string) $initialRes->getBody();
@@ -181,6 +182,38 @@ final class OpenApiAndModuleTest extends TestCase
         $objArticleFields = $objSchemas->{'node--article.Fields'} ?? null;
         self::assertInstanceOf(stdClass::class, $objArticleFields);
         self::assertInstanceOf(stdClass::class, $objArticleFields->properties ?? null);
+
+        // Verify raw JSON security serialization:
+        // - Top-level security: [{"bearerAuth": []}]
+        // - Public /api/v1/openapi.json: []
+        // - Optional-auth content GET list & item: [{"bearerAuth": []}, {}] (second item is JSON object `{}`)
+        $topSecurity = $objectDecoded->security ?? null;
+        self::assertIsArray($topSecurity);
+        self::assertCount(1, $topSecurity);
+        self::assertInstanceOf(stdClass::class, $topSecurity[0]);
+        self::assertSame([], $topSecurity[0]->bearerAuth ?? null);
+
+        $objPaths = $objectDecoded->paths ?? null;
+        self::assertInstanceOf(stdClass::class, $objPaths);
+        $openApiPath = $objPaths->{'/api/v1/openapi.json'} ?? null;
+        self::assertInstanceOf(stdClass::class, $openApiPath);
+        $openApiGet = $openApiPath->get ?? null;
+        self::assertInstanceOf(stdClass::class, $openApiGet);
+        self::assertSame([], $openApiGet->security ?? null);
+
+        foreach (['/api/v1/content/node/article', '/api/v1/content/node/article/{id}'] as $contentPath) {
+            $pathObj = $objPaths->{$contentPath} ?? null;
+            self::assertInstanceOf(stdClass::class, $pathObj);
+            $getOp = $pathObj->get ?? null;
+            self::assertInstanceOf(stdClass::class, $getOp);
+            $opSecurity = $getOp->security ?? null;
+            self::assertIsArray($opSecurity);
+            self::assertCount(2, $opSecurity);
+            self::assertInstanceOf(stdClass::class, $opSecurity[0]);
+            self::assertSame([], $opSecurity[0]->bearerAuth ?? null);
+            self::assertInstanceOf(stdClass::class, $opSecurity[1]);
+            self::assertSame([], get_object_vars($opSecurity[1]));
+        }
 
         // 2. Attach `title` (required), `summary` (optional), and `internal_secret` (api_visible: false) -> live HTTP response updates & omits hidden field
         $operationBus->execute(new OperationRequest('field_storage.create', ['entity_type' => 'node', 'name' => 'title', 'type' => 'string'], $ctx));
@@ -254,13 +287,46 @@ final class OpenApiAndModuleTest extends TestCase
         self::assertSame('application/problem+json', $standaloneUnauth->getHeaderLine('Content-Type'));
         self::assertSame('Bearer', $standaloneUnauth->getHeaderLine('WWW-Authenticate'));
 
-        // Authenticated request with actor attribute succeeds on private OpenApiController
+        // Authenticated request with actor attribute succeeds on private OpenApiController with private, no-store
         $standaloneAuth = $standaloneHttp->handle(
             $psr17->createServerRequest('GET', '/api/v1/openapi.json')
                 ->withAttribute(ApiResponder::ACTOR_ATTRIBUTE, TestApiHarness::systemActor('api_reader', ActorType::Human, [])),
         );
         self::assertSame(200, $standaloneAuth->getStatusCode());
         self::assertSame('application/json', $standaloneAuth->getHeaderLine('Content-Type'));
+        self::assertSame(ApiResponder::AUTHENTICATED_CACHE_CONTROL, $standaloneAuth->getHeaderLine('Cache-Control'));
+
+        $privateSpec = TestApiHarness::decodeJson($standaloneAuth);
+        $privateOpenApiGet = TestApiHarness::arr(TestApiHarness::arr(TestApiHarness::arr($privateSpec['paths'])['/api/v1/openapi.json'])['get']);
+        self::assertArrayNotHasKey('security', $privateOpenApiGet);
+        self::assertArrayHasKey('401', TestApiHarness::arr($privateOpenApiGet['responses']));
+
+        // Direct OpenApiController check: associative schema property named "security" is preserved as an object
+        $securityFieldGenerator = new class implements OpenApiGeneratorInterface {
+            public function generate(): array
+            {
+                return [
+                    'openapi' => '3.1.0',
+                    'components' => [
+                        'schemas' => [
+                            'Example' => [
+                                'type' => 'object',
+                                'properties' => [
+                                    'security' => ['type' => 'string'],
+                                ],
+                            ],
+                        ],
+                    ],
+                ];
+            }
+        };
+        $responder = new ApiResponder($psr17, $psr17, new ProblemDetailsResponder($psr17, $psr17));
+        $securityFieldController = new OpenApiController($securityFieldGenerator, $responder);
+        $securityFieldRes = $securityFieldController->show($psr17->createServerRequest('GET', '/api/v1/openapi.json'));
+        self::assertSame(200, $securityFieldRes->getStatusCode());
+        $securityFieldDoc = TestApiHarness::decodeJson($securityFieldRes);
+        $exampleSchema = TestApiHarness::arr(TestApiHarness::arr(TestApiHarness::arr($securityFieldDoc['components'])['schemas'])['Example']);
+        self::assertSame(['type' => 'string'], TestApiHarness::arr($exampleSchema['properties'])['security']);
 
         // Direct OpenApiController failure mapping
         $failingGenerator = new class implements OpenApiGeneratorInterface {
@@ -269,7 +335,6 @@ final class OpenApiAndModuleTest extends TestCase
                 throw new RuntimeException('Generator failure');
             }
         };
-        $responder = new ApiResponder($psr17, $psr17, new ProblemDetailsResponder($psr17, $psr17));
         $controller = new OpenApiController($failingGenerator, $responder);
         $errorRes = $controller->show($psr17->createServerRequest('GET', '/api/v1/openapi.json'));
         self::assertSame(500, $errorRes->getStatusCode());
