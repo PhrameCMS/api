@@ -9,6 +9,7 @@ use PhrameCms\Api\Contract\OpenApiGeneratorInterface;
 use PhrameCms\Api\Event\OpenApiAlterEvent;
 use PhrameCms\Api\Http\Support\ApiResponder;
 use PhrameCms\Entity\Contract\BundleSchemaCompilerInterface;
+use PhrameCms\Entity\Contract\EntitySchemaRegistryInterface;
 use PhrameCms\Entity\Workflow\WorkflowState;
 use Psr\EventDispatcher\EventDispatcherInterface;
 
@@ -31,6 +32,7 @@ final readonly class OpenApiGenerator implements OpenApiGeneratorInterface
         private string $version = '0.1.0',
         array $servers = [['url' => '/']],
         private bool $publicOpenApi = true,
+        private ?EntitySchemaRegistryInterface $schemaRegistry = null,
     ) {
         if (trim($title) === '') {
             throw new InvalidArgumentException('OpenAPI info title must not be empty.');
@@ -160,7 +162,7 @@ final readonly class OpenApiGenerator implements OpenApiGeneratorInterface
                             'properties' => [
                                 'path' => ['type' => 'string'],
                                 'message' => ['type' => 'string'],
-                                'code' => ['type' => 'string'],
+                                'keyword' => ['type' => 'string'],
                             ],
                             'additionalProperties' => true,
                         ],
@@ -236,10 +238,12 @@ final readonly class OpenApiGenerator implements OpenApiGeneratorInterface
         string $documentSchemaName,
         string $collectionSchemaName,
     ): array {
+        $hiddenFields = $this->resolveHiddenFields($entityType, $bundle);
+
         $rawProperties = is_array($compiledSchema['properties'] ?? null) ? $compiledSchema['properties'] : [];
         $properties = [];
         foreach ($rawProperties as $fieldName => $fieldSchema) {
-            if (is_string($fieldName) && is_array($fieldSchema)) {
+            if (is_string($fieldName) && is_array($fieldSchema) && !isset($hiddenFields[$fieldName])) {
                 $properties[$fieldName] = $fieldSchema;
             }
         }
@@ -247,7 +251,7 @@ final readonly class OpenApiGenerator implements OpenApiGeneratorInterface
         $required = [];
         if (is_array($compiledSchema['required'] ?? null)) {
             foreach ($compiledSchema['required'] as $requiredField) {
-                if (is_string($requiredField) && $requiredField !== '') {
+                if (is_string($requiredField) && $requiredField !== '' && !isset($hiddenFields[$requiredField])) {
                     $required[] = $requiredField;
                 }
             }
@@ -397,81 +401,67 @@ final readonly class OpenApiGenerator implements OpenApiGeneratorInterface
             'schema' => ['type' => 'string'],
         ];
 
-        $createRequestBody = [
-            'required' => true,
-            'content' => [
-                self::JSON_API_MEDIA_TYPE => [
-                    'schema' => [
-                        'oneOf' => [
-                            [
-                                'type' => 'object',
-                                'required' => ['data'],
-                                'properties' => [
-                                    'data' => [
-                                        'type' => 'object',
-                                        'required' => ['attributes'],
-                                        'properties' => [
-                                            'type' => ['type' => 'string', 'const' => $resourceType],
-                                            'id' => ['type' => 'string'],
-                                            'attributes' => ['$ref' => '#/components/schemas/' . $fieldsSchemaName],
-                                            'relationships' => ['type' => 'object', 'additionalProperties' => true],
-                                        ],
-                                    ],
-                                    'state' => ['type' => 'string', 'enum' => WorkflowState::values()],
-                                    'meta' => ['type' => 'object', 'additionalProperties' => true],
-                                ],
-                            ],
-                            [
-                                'type' => 'object',
-                                'required' => ['fields'],
-                                'properties' => [
-                                    'id' => ['type' => 'string'],
-                                    'fields' => ['$ref' => '#/components/schemas/' . $fieldsSchemaName],
-                                    'state' => ['type' => 'string', 'enum' => WorkflowState::values()],
-                                    'log_message' => ['type' => 'string'],
-                                ],
+        $createRequestBody = $this->dualJsonRequestBody([
+            'oneOf' => [
+                [
+                    'type' => 'object',
+                    'required' => ['data'],
+                    'properties' => [
+                        'data' => [
+                            'type' => 'object',
+                            'required' => ['attributes'],
+                            'properties' => [
+                                'type' => ['type' => 'string', 'const' => $resourceType],
+                                'id' => ['type' => 'string'],
+                                'attributes' => ['$ref' => '#/components/schemas/' . $fieldsSchemaName],
+                                'relationships' => ['type' => 'object', 'additionalProperties' => true],
                             ],
                         ],
+                        'state' => ['type' => 'string', 'enum' => WorkflowState::values()],
+                        'meta' => ['type' => 'object', 'additionalProperties' => true],
+                    ],
+                ],
+                [
+                    'type' => 'object',
+                    'required' => ['fields'],
+                    'properties' => [
+                        'id' => ['type' => 'string'],
+                        'fields' => ['$ref' => '#/components/schemas/' . $fieldsSchemaName],
+                        'state' => ['type' => 'string', 'enum' => WorkflowState::values()],
+                        'log_message' => ['type' => 'string'],
                     ],
                 ],
             ],
-        ];
+        ]);
 
-        $updateRequestBody = [
-            'required' => true,
-            'content' => [
-                self::JSON_API_MEDIA_TYPE => [
-                    'schema' => [
-                        'oneOf' => [
-                            [
-                                'type' => 'object',
-                                'required' => ['data'],
-                                'properties' => [
-                                    'data' => [
-                                        'type' => 'object',
-                                        'properties' => [
-                                            'type' => ['type' => 'string', 'const' => $resourceType],
-                                            'id' => ['type' => 'string'],
-                                            'attributes' => ['type' => 'object', 'additionalProperties' => true],
-                                            'relationships' => ['type' => 'object', 'additionalProperties' => true],
-                                        ],
-                                    ],
-                                    'meta' => ['type' => 'object', 'additionalProperties' => true],
-                                ],
-                            ],
-                            [
-                                'type' => 'object',
-                                'required' => ['fields'],
-                                'properties' => [
-                                    'fields' => ['type' => 'object', 'additionalProperties' => true],
-                                    'log_message' => ['type' => 'string'],
-                                ],
+        $updateRequestBody = $this->dualJsonRequestBody([
+            'oneOf' => [
+                [
+                    'type' => 'object',
+                    'required' => ['data'],
+                    'properties' => [
+                        'data' => [
+                            'type' => 'object',
+                            'properties' => [
+                                'type' => ['type' => 'string', 'const' => $resourceType],
+                                'id' => ['type' => 'string'],
+                                'attributes' => ['type' => 'object', 'additionalProperties' => true],
+                                'relationships' => ['type' => 'object', 'additionalProperties' => true],
                             ],
                         ],
+                        'meta' => ['type' => 'object', 'additionalProperties' => true],
+                    ],
+                ],
+                [
+                    'type' => 'object',
+                    'required' => ['fields'],
+                    'properties' => [
+                        'fields' => ['type' => 'object', 'additionalProperties' => true],
+                        'log_message' => ['type' => 'string'],
                     ],
                 ],
             ],
-        ];
+        ]);
 
         return [
             $collectionPath => [
@@ -486,9 +476,11 @@ final readonly class OpenApiGenerator implements OpenApiGeneratorInterface
                         $this->queryParam('page[offset]', ['type' => 'integer', 'minimum' => 0], 'Page offset'),
                         $this->deepObjectQueryParam('fields', 'Sparse fieldset selection keyed by resource type or bundle', ['type' => 'string']),
                         $this->queryParam('include', ['type' => 'string'], 'Comma-separated relationship names to include'),
+                        $this->ifNoneMatchHeaderParam(),
                     ],
                     'responses' => [
-                        '200' => $this->jsonApiResponse('Paginated entity collection', $collectionSchemaName),
+                        '200' => $this->cacheableJsonApiResponse('Paginated entity collection', $collectionSchemaName),
+                        '304' => $this->notModifiedResponse(),
                         '401' => $this->problemResponse('Authentication required'),
                         '403' => $this->problemResponse('Insufficient permissions'),
                         '422' => $this->problemResponse('Invalid query parameters'),
@@ -522,9 +514,11 @@ final readonly class OpenApiGenerator implements OpenApiGeneratorInterface
                     'parameters' => [
                         $this->deepObjectQueryParam('fields', 'Sparse fieldset selection keyed by resource type or bundle', ['type' => 'string']),
                         $this->queryParam('include', ['type' => 'string'], 'Comma-separated relationship names to include'),
+                        $this->ifNoneMatchHeaderParam(),
                     ],
                     'responses' => [
-                        '200' => $this->jsonApiResponse('Entity resource', $documentSchemaName),
+                        '200' => $this->cacheableJsonApiResponse('Entity resource', $documentSchemaName),
+                        '304' => $this->notModifiedResponse(),
                         '401' => $this->problemResponse('Authentication required'),
                         '403' => $this->problemResponse('Insufficient permissions'),
                         '404' => $this->problemResponse('Entity not found'),
@@ -590,45 +584,38 @@ final readonly class OpenApiGenerator implements OpenApiGeneratorInterface
                         $this->dryRunParam(),
                         $this->idempotencyHeaderParam(),
                     ],
-                    'requestBody' => [
-                        'required' => true,
-                        'content' => [
-                            self::JSON_API_MEDIA_TYPE => [
-                                'schema' => [
-                                    'oneOf' => [
-                                        [
-                                            'type' => 'object',
-                                            'required' => ['data'],
-                                            'properties' => [
-                                                'data' => [
-                                                    'type' => 'object',
-                                                    'required' => ['attributes'],
-                                                    'properties' => [
-                                                        'attributes' => [
-                                                            'type' => 'object',
-                                                            'required' => ['state'],
-                                                            'properties' => [
-                                                                'state' => ['type' => 'string', 'enum' => WorkflowState::values()],
-                                                                'log_message' => ['type' => 'string'],
-                                                            ],
-                                                        ],
-                                                    ],
+                    'requestBody' => $this->dualJsonRequestBody([
+                        'oneOf' => [
+                            [
+                                'type' => 'object',
+                                'required' => ['data'],
+                                'properties' => [
+                                    'data' => [
+                                        'type' => 'object',
+                                        'required' => ['attributes'],
+                                        'properties' => [
+                                            'attributes' => [
+                                                'type' => 'object',
+                                                'required' => ['state'],
+                                                'properties' => [
+                                                    'state' => ['type' => 'string', 'enum' => WorkflowState::values()],
+                                                    'log_message' => ['type' => 'string'],
                                                 ],
-                                            ],
-                                        ],
-                                        [
-                                            'type' => 'object',
-                                            'required' => ['state'],
-                                            'properties' => [
-                                                'state' => ['type' => 'string', 'enum' => WorkflowState::values()],
-                                                'log_message' => ['type' => 'string'],
                                             ],
                                         ],
                                     ],
                                 ],
                             ],
+                            [
+                                'type' => 'object',
+                                'required' => ['state'],
+                                'properties' => [
+                                    'state' => ['type' => 'string', 'enum' => WorkflowState::values()],
+                                    'log_message' => ['type' => 'string'],
+                                ],
+                            ],
                         ],
-                    ],
+                    ]),
                     'responses' => [
                         '200' => $this->jsonApiResponse('Transitioned entity (or dry-run preview)', $documentSchemaName),
                         '401' => $this->problemResponse('Authentication required'),
@@ -733,17 +720,10 @@ final readonly class OpenApiGenerator implements OpenApiGeneratorInterface
                         $this->dryRunParam(),
                         $this->idempotencyHeaderParam(),
                     ],
-                    'requestBody' => [
-                        'required' => true,
-                        'content' => [
-                            self::JSON_API_MEDIA_TYPE => [
-                                'schema' => [
-                                    'type' => 'object',
-                                    'additionalProperties' => true,
-                                ],
-                            ],
-                        ],
-                    ],
+                    'requestBody' => $this->dualJsonRequestBody([
+                        'type' => 'object',
+                        'additionalProperties' => true,
+                    ]),
                     'responses' => [
                         '200' => $this->jsonApiResponse('Updated configuration (or dry-run preview)', 'JsonApiDocument'),
                         '401' => $this->problemResponse('Authentication required'),
@@ -894,6 +874,98 @@ final readonly class OpenApiGenerator implements OpenApiGeneratorInterface
             'required' => false,
             'description' => 'Optional idempotency key for safe retries',
             'schema' => ['type' => 'string'],
+        ];
+    }
+
+    /**
+     * @return array<string, true>
+     */
+    private function resolveHiddenFields(string $entityType, string $bundle): array
+    {
+        if ($this->schemaRegistry === null) {
+            return [];
+        }
+
+        $hidden = [];
+        foreach ($this->schemaRegistry->listFieldInstances($entityType, $bundle) as $instance) {
+            if (!$instance->apiVisible) {
+                $hidden[$instance->fieldName] = true;
+            }
+        }
+
+        return $hidden;
+    }
+
+    /**
+     * @param array<string, mixed> $schema
+     *
+     * @return array<string, mixed>
+     */
+    private function dualJsonRequestBody(array $schema): array
+    {
+        return [
+            'required' => true,
+            'content' => [
+                self::JSON_API_MEDIA_TYPE => [
+                    'schema' => $schema,
+                ],
+                ApiResponder::JSON_CONTENT_TYPE => [
+                    'schema' => $schema,
+                ],
+            ],
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function ifNoneMatchHeaderParam(): array
+    {
+        return [
+            'name' => 'If-None-Match',
+            'in' => 'header',
+            'required' => false,
+            'description' => 'Conditional ETag for public-read caching (returns 304 Not Modified on match)',
+            'schema' => ['type' => 'string'],
+        ];
+    }
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    private function cacheResponseHeaders(): array
+    {
+        return [
+            'ETag' => [
+                'description' => 'Strong SHA-256 entity tag emitted on anonymous public reads',
+                'schema' => ['type' => 'string'],
+            ],
+            'Cache-Control' => [
+                'description' => 'Caching policy ("public, max-age=..." for public reads; "private, no-store" when authenticated)',
+                'schema' => ['type' => 'string'],
+            ],
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function cacheableJsonApiResponse(string $description, string $schemaName): array
+    {
+        $response = $this->jsonApiResponse($description, $schemaName);
+        $response['headers'] = $this->cacheResponseHeaders();
+
+        return $response;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function notModifiedResponse(): array
+    {
+        return [
+            'description' => 'Not Modified (ETag matched If-None-Match on public read)',
+            'headers' => $this->cacheResponseHeaders(),
         ];
     }
 

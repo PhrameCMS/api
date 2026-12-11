@@ -134,7 +134,7 @@ final class OpenApiGeneratorTest extends TestCase
                         'properties' => [
                             'path' => ['type' => 'string'],
                             'message' => ['type' => 'string'],
-                            'code' => ['type' => 'string'],
+                            'keyword' => ['type' => 'string'],
                         ],
                         'additionalProperties' => true,
                     ],
@@ -406,6 +406,66 @@ final class OpenApiGeneratorTest extends TestCase
         self::assertLessThan($taxonomyTagPos, $nodePagePos);
     }
 
+    public function testExcludesApiVisibleFalseFieldsFromOpenApiSchemasAndRequiredLists(): void
+    {
+        $harness = new TestApiHarness();
+        $container = $harness->kernel->container();
+        $registry = $container->get(EntitySchemaRegistryInterface::class);
+        $compiler = $container->get(BundleSchemaCompilerInterface::class);
+        self::assertInstanceOf(EntitySchemaRegistryInterface::class, $registry);
+        self::assertInstanceOf(BundleSchemaCompilerInterface::class, $compiler);
+
+        $registry->saveEntityType(new EntityTypeDefinition('node', 'Node'));
+        $registry->saveBundle(new BundleDefinition('node', 'article', 'Article'));
+        $registry->saveBundle(new BundleDefinition('node', 'internal_only', 'Internal Only'));
+        $registry->saveFieldStorage(new FieldStorageDefinition('node', 'title', 'string'));
+        $registry->saveFieldStorage(new FieldStorageDefinition('node', 'internal_code', 'string'));
+        $registry->saveFieldStorage(new FieldStorageDefinition('node', 'secret_notes', 'text'));
+
+        // Bundle with mix of visible and hidden (both required and optional) fields
+        $registry->saveFieldInstance(new FieldInstanceDefinition('node', 'article', 'title', 'Title', required: true, apiVisible: true));
+        $registry->saveFieldInstance(new FieldInstanceDefinition('node', 'article', 'internal_code', 'Internal Code', required: true, apiVisible: false));
+        $registry->saveFieldInstance(new FieldInstanceDefinition('node', 'article', 'secret_notes', 'Secret Notes', required: false, apiVisible: false));
+
+        // Bundle whose ONLY required field is apiVisible: false -> `required` key must be omitted cleanly
+        $registry->saveFieldInstance(new FieldInstanceDefinition('node', 'internal_only', 'internal_code', 'Internal Code', required: true, apiVisible: false));
+
+        $generator = new OpenApiGenerator(
+            schemaCompiler: $compiler,
+            schemaRegistry: $registry,
+        );
+
+        $spec = $generator->generate();
+        $schemas = TestApiHarness::arr(TestApiHarness::arr($spec['components'])['schemas']);
+
+        $articleFields = TestApiHarness::arr($schemas['node--article.Fields']);
+        $articleFieldProps = TestApiHarness::arr($articleFields['properties']);
+        self::assertArrayHasKey('title', $articleFieldProps);
+        self::assertArrayNotHasKey('internal_code', $articleFieldProps);
+        self::assertArrayNotHasKey('secret_notes', $articleFieldProps);
+        self::assertSame(['title'], $articleFields['required']);
+
+        $articleResourceAttrs = TestApiHarness::arr(
+            TestApiHarness::arr(TestApiHarness::arr($schemas['node--article.Resource'])['properties'])['attributes'],
+        );
+        $articleResourceProps = TestApiHarness::arr($articleResourceAttrs['properties']);
+        self::assertArrayHasKey('title', $articleResourceProps);
+        self::assertArrayHasKey('state', $articleResourceProps);
+        self::assertArrayNotHasKey('internal_code', $articleResourceProps);
+        self::assertArrayNotHasKey('secret_notes', $articleResourceProps);
+        self::assertSame(['title'], $articleResourceAttrs['required']);
+
+        $internalFields = TestApiHarness::arr($schemas['node--internal_only.Fields']);
+        self::assertSame([], $internalFields['properties']);
+        self::assertArrayNotHasKey('required', $internalFields);
+
+        $internalResourceAttrs = TestApiHarness::arr(
+            TestApiHarness::arr(TestApiHarness::arr($schemas['node--internal_only.Resource'])['properties'])['attributes'],
+        );
+        self::assertArrayNotHasKey('internal_code', TestApiHarness::arr($internalResourceAttrs['properties']));
+        self::assertArrayNotHasKey('required', $internalResourceAttrs);
+    }
+
     /**
      * @param array<array-key, mixed> $paths
      */
@@ -482,9 +542,11 @@ final class OpenApiGeneratorTest extends TestCase
                         'description' => 'Comma-separated relationship names to include',
                         'schema' => ['type' => 'string'],
                     ],
+                    $this->ifNoneMatchParam(),
                 ],
                 'responses' => [
-                    '200' => $this->jsonApiResponse('Paginated entity collection', $collRef),
+                    '200' => $this->cacheableJsonApiResponse('Paginated entity collection', $collRef),
+                    '304' => $this->notModifiedResponse(),
                     '401' => $this->problemResponse('Authentication required'),
                     '403' => $this->problemResponse('Insufficient permissions'),
                     '422' => $this->problemResponse('Invalid query parameters'),
@@ -498,45 +560,38 @@ final class OpenApiGeneratorTest extends TestCase
                     $this->dryRunParam(),
                     $this->idempotencyParam(),
                 ],
-                'requestBody' => [
-                    'required' => true,
-                    'content' => [
-                        'application/vnd.api+json' => [
-                            'schema' => [
-                                'oneOf' => [
-                                    [
-                                        'type' => 'object',
-                                        'required' => ['data'],
-                                        'properties' => [
-                                            'data' => [
-                                                'type' => 'object',
-                                                'required' => ['attributes'],
-                                                'properties' => [
-                                                    'type' => ['type' => 'string', 'const' => $resourceType],
-                                                    'id' => ['type' => 'string'],
-                                                    'attributes' => ['$ref' => $fieldsRef],
-                                                    'relationships' => ['type' => 'object', 'additionalProperties' => true],
-                                                ],
-                                            ],
-                                            'state' => ['type' => 'string', 'enum' => ['draft', 'in_review', 'published', 'archived']],
-                                            'meta' => ['type' => 'object', 'additionalProperties' => true],
-                                        ],
-                                    ],
-                                    [
-                                        'type' => 'object',
-                                        'required' => ['fields'],
-                                        'properties' => [
-                                            'id' => ['type' => 'string'],
-                                            'fields' => ['$ref' => $fieldsRef],
-                                            'state' => ['type' => 'string', 'enum' => ['draft', 'in_review', 'published', 'archived']],
-                                            'log_message' => ['type' => 'string'],
-                                        ],
+                'requestBody' => $this->dualJsonRequestBody([
+                    'oneOf' => [
+                        [
+                            'type' => 'object',
+                            'required' => ['data'],
+                            'properties' => [
+                                'data' => [
+                                    'type' => 'object',
+                                    'required' => ['attributes'],
+                                    'properties' => [
+                                        'type' => ['type' => 'string', 'const' => $resourceType],
+                                        'id' => ['type' => 'string'],
+                                        'attributes' => ['$ref' => $fieldsRef],
+                                        'relationships' => ['type' => 'object', 'additionalProperties' => true],
                                     ],
                                 ],
+                                'state' => ['type' => 'string', 'enum' => ['draft', 'in_review', 'published', 'archived']],
+                                'meta' => ['type' => 'object', 'additionalProperties' => true],
+                            ],
+                        ],
+                        [
+                            'type' => 'object',
+                            'required' => ['fields'],
+                            'properties' => [
+                                'id' => ['type' => 'string'],
+                                'fields' => ['$ref' => $fieldsRef],
+                                'state' => ['type' => 'string', 'enum' => ['draft', 'in_review', 'published', 'archived']],
+                                'log_message' => ['type' => 'string'],
                             ],
                         ],
                     ],
-                ],
+                ]),
                 'responses' => [
                     '201' => $this->jsonApiResponse('Created entity', $docRef),
                     '200' => $this->jsonApiResponse('Dry-run preview without persistence', $docRef),
@@ -571,9 +626,11 @@ final class OpenApiGeneratorTest extends TestCase
                         'description' => 'Comma-separated relationship names to include',
                         'schema' => ['type' => 'string'],
                     ],
+                    $this->ifNoneMatchParam(),
                 ],
                 'responses' => [
-                    '200' => $this->jsonApiResponse('Entity resource', $docRef),
+                    '200' => $this->cacheableJsonApiResponse('Entity resource', $docRef),
+                    '304' => $this->notModifiedResponse(),
                     '401' => $this->problemResponse('Authentication required'),
                     '403' => $this->problemResponse('Insufficient permissions'),
                     '404' => $this->problemResponse('Entity not found'),
@@ -588,41 +645,34 @@ final class OpenApiGeneratorTest extends TestCase
                     $this->dryRunParam(),
                     $this->idempotencyParam(),
                 ],
-                'requestBody' => [
-                    'required' => true,
-                    'content' => [
-                        'application/vnd.api+json' => [
-                            'schema' => [
-                                'oneOf' => [
-                                    [
-                                        'type' => 'object',
-                                        'required' => ['data'],
-                                        'properties' => [
-                                            'data' => [
-                                                'type' => 'object',
-                                                'properties' => [
-                                                    'type' => ['type' => 'string', 'const' => $resourceType],
-                                                    'id' => ['type' => 'string'],
-                                                    'attributes' => ['type' => 'object', 'additionalProperties' => true],
-                                                    'relationships' => ['type' => 'object', 'additionalProperties' => true],
-                                                ],
-                                            ],
-                                            'meta' => ['type' => 'object', 'additionalProperties' => true],
-                                        ],
-                                    ],
-                                    [
-                                        'type' => 'object',
-                                        'required' => ['fields'],
-                                        'properties' => [
-                                            'fields' => ['type' => 'object', 'additionalProperties' => true],
-                                            'log_message' => ['type' => 'string'],
-                                        ],
+                'requestBody' => $this->dualJsonRequestBody([
+                    'oneOf' => [
+                        [
+                            'type' => 'object',
+                            'required' => ['data'],
+                            'properties' => [
+                                'data' => [
+                                    'type' => 'object',
+                                    'properties' => [
+                                        'type' => ['type' => 'string', 'const' => $resourceType],
+                                        'id' => ['type' => 'string'],
+                                        'attributes' => ['type' => 'object', 'additionalProperties' => true],
+                                        'relationships' => ['type' => 'object', 'additionalProperties' => true],
                                     ],
                                 ],
+                                'meta' => ['type' => 'object', 'additionalProperties' => true],
+                            ],
+                        ],
+                        [
+                            'type' => 'object',
+                            'required' => ['fields'],
+                            'properties' => [
+                                'fields' => ['type' => 'object', 'additionalProperties' => true],
+                                'log_message' => ['type' => 'string'],
                             ],
                         ],
                     ],
-                ],
+                ]),
                 'responses' => [
                     '200' => $this->jsonApiResponse('Updated entity (or dry-run preview)', $docRef),
                     '401' => $this->problemResponse('Authentication required'),
@@ -675,45 +725,38 @@ final class OpenApiGeneratorTest extends TestCase
                     $this->dryRunParam(),
                     $this->idempotencyParam(),
                 ],
-                'requestBody' => [
-                    'required' => true,
-                    'content' => [
-                        'application/vnd.api+json' => [
-                            'schema' => [
-                                'oneOf' => [
-                                    [
-                                        'type' => 'object',
-                                        'required' => ['data'],
-                                        'properties' => [
-                                            'data' => [
-                                                'type' => 'object',
-                                                'required' => ['attributes'],
-                                                'properties' => [
-                                                    'attributes' => [
-                                                        'type' => 'object',
-                                                        'required' => ['state'],
-                                                        'properties' => [
-                                                            'state' => ['type' => 'string', 'enum' => ['draft', 'in_review', 'published', 'archived']],
-                                                            'log_message' => ['type' => 'string'],
-                                                        ],
-                                                    ],
-                                                ],
+                'requestBody' => $this->dualJsonRequestBody([
+                    'oneOf' => [
+                        [
+                            'type' => 'object',
+                            'required' => ['data'],
+                            'properties' => [
+                                'data' => [
+                                    'type' => 'object',
+                                    'required' => ['attributes'],
+                                    'properties' => [
+                                        'attributes' => [
+                                            'type' => 'object',
+                                            'required' => ['state'],
+                                            'properties' => [
+                                                'state' => ['type' => 'string', 'enum' => ['draft', 'in_review', 'published', 'archived']],
+                                                'log_message' => ['type' => 'string'],
                                             ],
-                                        ],
-                                    ],
-                                    [
-                                        'type' => 'object',
-                                        'required' => ['state'],
-                                        'properties' => [
-                                            'state' => ['type' => 'string', 'enum' => ['draft', 'in_review', 'published', 'archived']],
-                                            'log_message' => ['type' => 'string'],
                                         ],
                                     ],
                                 ],
                             ],
                         ],
+                        [
+                            'type' => 'object',
+                            'required' => ['state'],
+                            'properties' => [
+                                'state' => ['type' => 'string', 'enum' => ['draft', 'in_review', 'published', 'archived']],
+                                'log_message' => ['type' => 'string'],
+                            ],
+                        ],
                     ],
-                ],
+                ]),
                 'responses' => [
                     '200' => $this->jsonApiResponse('Transitioned entity (or dry-run preview)', $docRef),
                     '401' => $this->problemResponse('Authentication required'),
@@ -815,17 +858,10 @@ final class OpenApiGeneratorTest extends TestCase
                     $this->dryRunParam(),
                     $this->idempotencyParam(),
                 ],
-                'requestBody' => [
-                    'required' => true,
-                    'content' => [
-                        'application/vnd.api+json' => [
-                            'schema' => [
-                                'type' => 'object',
-                                'additionalProperties' => true,
-                            ],
-                        ],
-                    ],
-                ],
+                'requestBody' => $this->dualJsonRequestBody([
+                    'type' => 'object',
+                    'additionalProperties' => true,
+                ]),
                 'responses' => [
                     '200' => $this->jsonApiResponse('Updated configuration (or dry-run preview)', $jsonApiDoc),
                     '401' => $this->problemResponse('Authentication required'),
@@ -971,6 +1007,79 @@ final class OpenApiGeneratorTest extends TestCase
             'required' => false,
             'description' => 'Optional idempotency key for safe retries',
             'schema' => ['type' => 'string'],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $schema
+     *
+     * @return array<string, mixed>
+     */
+    private function dualJsonRequestBody(array $schema): array
+    {
+        return [
+            'required' => true,
+            'content' => [
+                'application/vnd.api+json' => [
+                    'schema' => $schema,
+                ],
+                'application/json' => [
+                    'schema' => $schema,
+                ],
+            ],
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function ifNoneMatchParam(): array
+    {
+        return [
+            'name' => 'If-None-Match',
+            'in' => 'header',
+            'required' => false,
+            'description' => 'Conditional ETag for public-read caching (returns 304 Not Modified on match)',
+            'schema' => ['type' => 'string'],
+        ];
+    }
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    private function cacheResponseHeaders(): array
+    {
+        return [
+            'ETag' => [
+                'description' => 'Strong SHA-256 entity tag emitted on anonymous public reads',
+                'schema' => ['type' => 'string'],
+            ],
+            'Cache-Control' => [
+                'description' => 'Caching policy ("public, max-age=..." for public reads; "private, no-store" when authenticated)',
+                'schema' => ['type' => 'string'],
+            ],
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function cacheableJsonApiResponse(string $description, string $schemaRef): array
+    {
+        $response = $this->jsonApiResponse($description, $schemaRef);
+        $response['headers'] = $this->cacheResponseHeaders();
+
+        return $response;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function notModifiedResponse(): array
+    {
+        return [
+            'description' => 'Not Modified (ETag matched If-None-Match on public read)',
+            'headers' => $this->cacheResponseHeaders(),
         ];
     }
 

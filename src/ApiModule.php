@@ -162,6 +162,9 @@ final class ApiModule implements ModuleInterface
                     version: $version,
                     servers: $servers,
                     publicOpenApi: $publicOpenApi,
+                    schemaRegistry: $container->has(EntitySchemaRegistryInterface::class)
+                        ? self::resolveTyped($container, EntitySchemaRegistryInterface::class)
+                        : null,
                 );
             },
         );
@@ -172,6 +175,7 @@ final class ApiModule implements ModuleInterface
             static fn(ContainerInterface $container): OpenApiController => new OpenApiController(
                 openApiGenerator: self::resolveTyped($container, OpenApiGeneratorInterface::class),
                 responder: self::resolveTyped($container, ApiResponder::class),
+                publicOpenApi: $publicOpenApi,
             ),
         );
 
