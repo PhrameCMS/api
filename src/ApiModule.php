@@ -18,6 +18,7 @@ use PhrameCms\Api\OpenApi\OpenApiGenerator;
 use PhrameCms\Api\Query\QueryParser;
 use PhrameCms\Api\Routing\ApiRouteProvider;
 use PhrameCms\Api\Serializer\ResourceSerializer;
+use PhrameCms\Api\Support\TypedContainer;
 use PhrameCms\Config\ConfigManager;
 use PhrameCms\Config\ConfigModule;
 use PhrameCms\Config\Contract\ConfigSchemaProviderInterface;
@@ -36,7 +37,6 @@ use Psr\Container\ContainerInterface;
 use Psr\EventDispatcher\EventDispatcherInterface;
 use Psr\Http\Message\ResponseFactoryInterface;
 use Psr\Http\Message\StreamFactoryInterface;
-use RuntimeException;
 
 final class ApiModule implements ModuleInterface
 {
@@ -78,7 +78,7 @@ final class ApiModule implements ModuleInterface
             ResourceSerializer::class,
             static fn(ContainerInterface $container): ResourceSerializer => new ResourceSerializer(
                 schemaRegistry: $container->has(EntitySchemaRegistryInterface::class)
-                    ? self::resolveTyped($container, EntitySchemaRegistryInterface::class)
+                    ? TypedContainer::resolve($container, EntitySchemaRegistryInterface::class)
                     : null,
             ),
         );
@@ -93,9 +93,9 @@ final class ApiModule implements ModuleInterface
         $builder->singleton(
             CorsMiddleware::class,
             static fn(ContainerInterface $container): CorsMiddleware => new CorsMiddleware(
-                responseFactory: self::resolveTyped($container, ResponseFactoryInterface::class),
+                responseFactory: TypedContainer::resolve($container, ResponseFactoryInterface::class),
                 configManager: $container->has(ConfigManager::class)
-                    ? self::resolveTyped($container, ConfigManager::class)
+                    ? TypedContainer::resolve($container, ConfigManager::class)
                     : null,
             ),
         );
@@ -104,24 +104,24 @@ final class ApiModule implements ModuleInterface
         $builder->singleton(
             ApiResponder::class,
             static fn(ContainerInterface $container): ApiResponder => new ApiResponder(
-                responseFactory: self::resolveTyped($container, ResponseFactoryInterface::class),
-                streamFactory: self::resolveTyped($container, StreamFactoryInterface::class),
-                problemDetailsResponder: self::resolveTyped($container, ProblemDetailsResponder::class),
+                responseFactory: TypedContainer::resolve($container, ResponseFactoryInterface::class),
+                streamFactory: TypedContainer::resolve($container, StreamFactoryInterface::class),
+                problemDetailsResponder: TypedContainer::resolve($container, ProblemDetailsResponder::class),
             ),
         );
 
         $builder->singleton(
             ContentController::class,
             static fn(ContainerInterface $container): ContentController => new ContentController(
-                operationBus: self::resolveTyped($container, OperationBus::class),
-                queryParser: self::resolveTyped($container, QueryParserInterface::class),
-                serializer: self::resolveTyped($container, ResourceSerializerInterface::class),
-                responder: self::resolveTyped($container, ApiResponder::class),
+                operationBus: TypedContainer::resolve($container, OperationBus::class),
+                queryParser: TypedContainer::resolve($container, QueryParserInterface::class),
+                serializer: TypedContainer::resolve($container, ResourceSerializerInterface::class),
+                responder: TypedContainer::resolve($container, ApiResponder::class),
                 schemaRegistry: $container->has(EntitySchemaRegistryInterface::class)
-                    ? self::resolveTyped($container, EntitySchemaRegistryInterface::class)
+                    ? TypedContainer::resolve($container, EntitySchemaRegistryInterface::class)
                     : null,
                 policyEnforcer: $container->has(PolicyEnforcerInterface::class)
-                    ? self::resolveTyped($container, PolicyEnforcerInterface::class)
+                    ? TypedContainer::resolve($container, PolicyEnforcerInterface::class)
                     : null,
             ),
         );
@@ -129,17 +129,17 @@ final class ApiModule implements ModuleInterface
         $builder->singleton(
             ConfigController::class,
             static fn(ContainerInterface $container): ConfigController => new ConfigController(
-                operationBus: self::resolveTyped($container, OperationBus::class),
-                queryParser: self::resolveTyped($container, QueryParserInterface::class),
-                responder: self::resolveTyped($container, ApiResponder::class),
+                operationBus: TypedContainer::resolve($container, OperationBus::class),
+                queryParser: TypedContainer::resolve($container, QueryParserInterface::class),
+                responder: TypedContainer::resolve($container, ApiResponder::class),
             ),
         );
 
         $builder->singleton(
             SchemaController::class,
             static fn(ContainerInterface $container): SchemaController => new SchemaController(
-                operationBus: self::resolveTyped($container, OperationBus::class),
-                responder: self::resolveTyped($container, ApiResponder::class),
+                operationBus: TypedContainer::resolve($container, OperationBus::class),
+                responder: TypedContainer::resolve($container, ApiResponder::class),
             ),
         );
 
@@ -152,18 +152,18 @@ final class ApiModule implements ModuleInterface
             OpenApiGenerator::class,
             static function (ContainerInterface $container) use ($title, $version, $servers, $publicOpenApi): OpenApiGenerator {
                 $eventDispatcher = $container->has(EventDispatcherInterface::class)
-                    ? self::resolveTyped($container, EventDispatcherInterface::class)
+                    ? TypedContainer::resolve($container, EventDispatcherInterface::class)
                     : null;
 
                 return new OpenApiGenerator(
-                    schemaCompiler: self::resolveTyped($container, BundleSchemaCompilerInterface::class),
+                    schemaCompiler: TypedContainer::resolve($container, BundleSchemaCompilerInterface::class),
                     eventDispatcher: $eventDispatcher,
                     title: $title,
                     version: $version,
                     servers: $servers,
                     publicOpenApi: $publicOpenApi,
                     schemaRegistry: $container->has(EntitySchemaRegistryInterface::class)
-                        ? self::resolveTyped($container, EntitySchemaRegistryInterface::class)
+                        ? TypedContainer::resolve($container, EntitySchemaRegistryInterface::class)
                         : null,
                 );
             },
@@ -173,8 +173,8 @@ final class ApiModule implements ModuleInterface
         $builder->singleton(
             OpenApiController::class,
             static fn(ContainerInterface $container): OpenApiController => new OpenApiController(
-                openApiGenerator: self::resolveTyped($container, OpenApiGeneratorInterface::class),
-                responder: self::resolveTyped($container, ApiResponder::class),
+                openApiGenerator: TypedContainer::resolve($container, OpenApiGeneratorInterface::class),
+                responder: TypedContainer::resolve($container, ApiResponder::class),
                 publicOpenApi: $publicOpenApi,
             ),
         );
@@ -190,27 +190,4 @@ final class ApiModule implements ModuleInterface
     }
 
     public function boot(ContainerInterface $container): void {}
-
-    /**
-     * @template T of object
-     *
-     * @param class-string<T> $type
-     *
-     * @return T
-     */
-    private static function resolveTyped(ContainerInterface $container, string $type): object
-    {
-        $service = $container->get($type);
-
-        if (!$service instanceof $type) {
-            throw new RuntimeException(sprintf(
-                'Service "%s" must be an instance of %s, got %s.',
-                $type,
-                $type,
-                get_debug_type($service),
-            ));
-        }
-
-        return $service;
-    }
 }

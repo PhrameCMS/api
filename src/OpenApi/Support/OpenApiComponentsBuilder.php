@@ -1,0 +1,423 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PhrameCms\Api\OpenApi\Support;
+
+use PhrameCms\Api\Http\Support\ApiResponder;
+use PhrameCms\Entity\Workflow\WorkflowState;
+
+/**
+ * Internal builder for shared OpenAPI 3.1.0 component schemas, parameters, request bodies, and responses.
+ *
+ * @internal
+ */
+final readonly class OpenApiComponentsBuilder
+{
+    public const string JSON_API_MEDIA_TYPE = ApiResponder::JSON_API_CONTENT_TYPE;
+    public const string PROBLEM_MEDIA_TYPE = 'application/problem+json';
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    public static function baseSchemas(): array
+    {
+        return [
+            'ProblemDetails' => [
+                'type' => 'object',
+                'required' => ['type', 'title', 'status'],
+                'properties' => [
+                    'type' => ['type' => 'string', 'format' => 'uri-reference'],
+                    'title' => ['type' => 'string'],
+                    'status' => ['type' => 'integer'],
+                    'detail' => ['type' => 'string'],
+                    'instance' => ['type' => 'string'],
+                    'errors' => [
+                        'type' => 'array',
+                        'items' => [
+                            'type' => 'object',
+                            'required' => ['path', 'message'],
+                            'properties' => [
+                                'path' => ['type' => 'string'],
+                                'message' => ['type' => 'string'],
+                                'keyword' => ['type' => 'string'],
+                            ],
+                            'additionalProperties' => true,
+                        ],
+                    ],
+                ],
+                'additionalProperties' => true,
+            ],
+            'ResourceObject' => [
+                'type' => 'object',
+                'required' => ['type', 'id'],
+                'properties' => [
+                    'type' => ['type' => 'string'],
+                    'id' => ['type' => 'string'],
+                    'attributes' => [
+                        'type' => 'object',
+                        'additionalProperties' => true,
+                    ],
+                    'relationships' => [
+                        'type' => 'object',
+                        'additionalProperties' => true,
+                    ],
+                    'meta' => [
+                        'type' => 'object',
+                        'additionalProperties' => true,
+                    ],
+                ],
+                'additionalProperties' => false,
+            ],
+            'JsonApiDocument' => [
+                'type' => 'object',
+                'required' => ['data'],
+                'properties' => [
+                    'data' => [
+                        'oneOf' => [
+                            ['$ref' => '#/components/schemas/ResourceObject'],
+                            [
+                                'type' => 'array',
+                                'items' => ['$ref' => '#/components/schemas/ResourceObject'],
+                            ],
+                            ['type' => 'null'],
+                        ],
+                    ],
+                    'included' => [
+                        'type' => 'array',
+                        'items' => ['$ref' => '#/components/schemas/ResourceObject'],
+                    ],
+                    'meta' => [
+                        'type' => 'object',
+                        'additionalProperties' => true,
+                    ],
+                    'links' => [
+                        'type' => 'object',
+                        'additionalProperties' => true,
+                    ],
+                ],
+                'additionalProperties' => false,
+            ],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $compiledSchema
+     * @param array<string, true> $hiddenFields
+     *
+     * @return array<string, array<string, mixed>>
+     */
+    public static function buildBundleSchemas(
+        string $entityType,
+        string $bundle,
+        string $resourceType,
+        array $compiledSchema,
+        string $fieldsSchemaName,
+        string $resourceSchemaName,
+        string $documentSchemaName,
+        string $collectionSchemaName,
+        array $hiddenFields,
+    ): array {
+        $rawProperties = is_array($compiledSchema['properties'] ?? null) ? $compiledSchema['properties'] : [];
+        $properties = [];
+        foreach ($rawProperties as $fieldName => $fieldSchema) {
+            if (is_string($fieldName) && is_array($fieldSchema) && !isset($hiddenFields[$fieldName])) {
+                $properties[$fieldName] = $fieldSchema;
+            }
+        }
+
+        $required = [];
+        if (is_array($compiledSchema['required'] ?? null)) {
+            foreach ($compiledSchema['required'] as $requiredField) {
+                if (is_string($requiredField) && $requiredField !== '' && !isset($hiddenFields[$requiredField])) {
+                    $required[] = $requiredField;
+                }
+            }
+        }
+
+        $title = is_string($compiledSchema['title'] ?? null) && $compiledSchema['title'] !== ''
+            ? $compiledSchema['title']
+            : $bundle;
+
+        $additionalProperties = is_bool($compiledSchema['additionalProperties'] ?? null)
+            ? $compiledSchema['additionalProperties']
+            : false;
+
+        $fieldsSchema = [
+            'type' => 'object',
+            'title' => $title,
+            'properties' => $properties,
+            'additionalProperties' => $additionalProperties,
+        ];
+
+        if (is_string($compiledSchema['description'] ?? null) && $compiledSchema['description'] !== '') {
+            $fieldsSchema['description'] = $compiledSchema['description'];
+        }
+
+        $labelTemplate = is_string($compiledSchema['x-phrame-label-template'] ?? null)
+            && $compiledSchema['x-phrame-label-template'] !== ''
+            ? $compiledSchema['x-phrame-label-template']
+            : null;
+
+        if ($labelTemplate !== null) {
+            $fieldsSchema['x-phrame-label-template'] = $labelTemplate;
+        }
+
+        if ($required !== []) {
+            $fieldsSchema['required'] = $required;
+        }
+
+        $resourceAttributesProperties = array_merge($properties, [
+            'state' => [
+                'type' => 'string',
+                'enum' => WorkflowState::values(),
+            ],
+            'createdAt' => ['type' => 'string', 'format' => 'date-time'],
+            'updatedAt' => ['type' => 'string', 'format' => 'date-time'],
+            'createdBy' => ['type' => 'string'],
+            'updatedBy' => ['type' => 'string'],
+        ]);
+
+        $resourceAttributesSchema = [
+            'type' => 'object',
+            'properties' => $resourceAttributesProperties,
+            'additionalProperties' => $additionalProperties,
+        ];
+        if ($required !== []) {
+            $resourceAttributesSchema['required'] = $required;
+        }
+
+        $resourceSchema = [
+            'type' => 'object',
+            'description' => sprintf('JSON:API resource for %s/%s.', $entityType, $bundle),
+            'required' => ['type', 'id', 'attributes'],
+            'properties' => [
+                'type' => ['type' => 'string', 'const' => $resourceType],
+                'id' => ['type' => 'string'],
+                'attributes' => $resourceAttributesSchema,
+                'relationships' => [
+                    'type' => 'object',
+                    'additionalProperties' => true,
+                ],
+                'meta' => [
+                    'type' => 'object',
+                    'properties' => [
+                        'revisionId' => ['type' => 'string'],
+                        'displayLabel' => ['type' => 'string'],
+                    ],
+                    'additionalProperties' => true,
+                ],
+            ],
+            'additionalProperties' => false,
+        ];
+
+        if ($labelTemplate !== null) {
+            $resourceSchema['x-phrame-label-template'] = $labelTemplate;
+        }
+
+        $documentSchema = [
+            'type' => 'object',
+            'required' => ['data'],
+            'properties' => [
+                'data' => ['$ref' => '#/components/schemas/' . $resourceSchemaName],
+                'included' => [
+                    'type' => 'array',
+                    'items' => ['$ref' => '#/components/schemas/ResourceObject'],
+                ],
+                'meta' => ['type' => 'object', 'additionalProperties' => true],
+                'links' => ['type' => 'object', 'additionalProperties' => true],
+            ],
+            'additionalProperties' => false,
+        ];
+
+        $collectionSchema = [
+            'type' => 'object',
+            'required' => ['data'],
+            'properties' => [
+                'data' => [
+                    'type' => 'array',
+                    'items' => ['$ref' => '#/components/schemas/' . $resourceSchemaName],
+                ],
+                'included' => [
+                    'type' => 'array',
+                    'items' => ['$ref' => '#/components/schemas/ResourceObject'],
+                ],
+                'meta' => ['type' => 'object', 'additionalProperties' => true],
+                'links' => ['type' => 'object', 'additionalProperties' => true],
+            ],
+            'additionalProperties' => false,
+        ];
+
+        return [
+            $fieldsSchemaName => $fieldsSchema,
+            $resourceSchemaName => $resourceSchema,
+            $documentSchemaName => $documentSchema,
+            $collectionSchemaName => $collectionSchema,
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $schema
+     *
+     * @return array<string, mixed>
+     */
+    public static function queryParam(string $name, array $schema, string $description): array
+    {
+        return [
+            'name' => $name,
+            'in' => 'query',
+            'required' => false,
+            'description' => $description,
+            'schema' => $schema,
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $additionalProperties
+     *
+     * @return array<string, mixed>
+     */
+    public static function deepObjectQueryParam(
+        string $name,
+        string $description,
+        array|bool $additionalProperties = true,
+    ): array {
+        return [
+            'name' => $name,
+            'in' => 'query',
+            'required' => false,
+            'description' => $description,
+            'style' => 'deepObject',
+            'explode' => true,
+            'schema' => [
+                'type' => 'object',
+                'additionalProperties' => $additionalProperties,
+            ],
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public static function dryRunParam(): array
+    {
+        return self::queryParam('dry_run', ['type' => 'boolean'], 'Preview changes without persisting');
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public static function idempotencyHeaderParam(): array
+    {
+        return [
+            'name' => ApiResponder::IDEMPOTENCY_KEY_HEADER,
+            'in' => 'header',
+            'required' => false,
+            'description' => 'Optional idempotency key for safe retries',
+            'schema' => ['type' => 'string'],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $schema
+     *
+     * @return array<string, mixed>
+     */
+    public static function dualJsonRequestBody(array $schema): array
+    {
+        return [
+            'required' => true,
+            'content' => [
+                self::JSON_API_MEDIA_TYPE => [
+                    'schema' => $schema,
+                ],
+                ApiResponder::JSON_CONTENT_TYPE => [
+                    'schema' => $schema,
+                ],
+            ],
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public static function ifNoneMatchHeaderParam(): array
+    {
+        return [
+            'name' => 'If-None-Match',
+            'in' => 'header',
+            'required' => false,
+            'description' => 'Conditional ETag for public-read caching (returns 304 Not Modified on match)',
+            'schema' => ['type' => 'string'],
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public static function cacheableJsonApiResponse(string $description, string $schemaName): array
+    {
+        $response = self::jsonApiResponse($description, $schemaName);
+        $response['headers'] = self::cacheResponseHeaders();
+
+        return $response;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public static function notModifiedResponse(): array
+    {
+        return [
+            'description' => 'Not Modified (ETag matched If-None-Match on public read)',
+            'headers' => self::cacheResponseHeaders(),
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public static function jsonApiResponse(string $description, string $schemaName): array
+    {
+        return [
+            'description' => $description,
+            'content' => [
+                self::JSON_API_MEDIA_TYPE => [
+                    'schema' => ['$ref' => '#/components/schemas/' . $schemaName],
+                ],
+            ],
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public static function problemResponse(string $description): array
+    {
+        return [
+            'description' => $description,
+            'content' => [
+                self::PROBLEM_MEDIA_TYPE => [
+                    'schema' => ['$ref' => '#/components/schemas/ProblemDetails'],
+                ],
+            ],
+        ];
+    }
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    private static function cacheResponseHeaders(): array
+    {
+        return [
+            'ETag' => [
+                'description' => 'Strong SHA-256 entity tag emitted on anonymous public reads',
+                'schema' => ['type' => 'string'],
+            ],
+            'Cache-Control' => [
+                'description' => 'Caching policy ("public, max-age=..." for public reads; "private, no-store" when authenticated)',
+                'schema' => ['type' => 'string'],
+            ],
+        ];
+    }
+}

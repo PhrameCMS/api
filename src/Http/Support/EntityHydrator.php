@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PhrameCms\Api\Http\Support;
 
 use DateTimeImmutable;
+use PhrameCms\Entity\Exception\EntityNotFoundException;
 use PhrameCms\Entity\Model\EntityPage;
 use PhrameCms\Entity\Model\EntityRecord;
 use PhrameCms\Entity\Workflow\WorkflowState;
@@ -110,6 +111,27 @@ final class EntityHydrator
             limit: $limit,
             offset: $offset,
         );
+    }
+
+    /**
+     * @param array<array-key, mixed> $data
+     *
+     * @return array<string, mixed>
+     */
+    public static function requireRecordArray(array $data, string $key): array
+    {
+        $record = $data[$key] ?? null;
+        if (!is_array($record)) {
+            throw new EntityNotFoundException('Entity payload missing from operation result.');
+        }
+
+        /** @var array<string, mixed> $typed */
+        $typed = [];
+        foreach ($record as $k => $v) {
+            $typed[(string) $k] = $v;
+        }
+
+        return $typed;
     }
 
     /**

@@ -304,4 +304,93 @@ final class OpenApiAndModuleTest extends TestCase
         $this->expectExceptionMessage('Service "' . OpenApiController::class . '" must be an instance of');
         $handler($psr17->createServerRequest('GET', '/api/v1/openapi.json'));
     }
+
+    public function testApiRouteProviderDerivesAllOptionsPreflightRoutesWithExactAllowHeaders(): void
+    {
+        $kernel = new Kernel([
+            new DatabaseModule('memory'),
+            new ConfigModule(),
+            new RoutingModule(),
+            new EntityModule(),
+            new ApiModule(),
+        ]);
+        $kernel->boot();
+
+        $container = $kernel->container();
+        $routeCollection = $container->get(RouteCollection::class);
+        $httpKernel = $container->get(HttpKernel::class);
+        $psr17 = $container->get(Psr17Factory::class);
+        self::assertInstanceOf(RouteCollection::class, $routeCollection);
+        self::assertInstanceOf(HttpKernel::class, $httpKernel);
+        self::assertInstanceOf(Psr17Factory::class, $psr17);
+
+        $expectedPreflights = [
+            'api.cors.preflight.content_collection' => [
+                'template' => '/api/v1/content/{entity_type}/{bundle}',
+                'requestPath' => '/api/v1/content/node/article',
+                'allow' => 'GET, POST',
+            ],
+            'api.cors.preflight.content_item' => [
+                'template' => '/api/v1/content/{entity_type}/{bundle}/{id}',
+                'requestPath' => '/api/v1/content/node/article/ent_1',
+                'allow' => 'GET, PATCH, DELETE',
+            ],
+            'api.cors.preflight.content_revisions' => [
+                'template' => '/api/v1/content/{entity_type}/{bundle}/{id}/revisions',
+                'requestPath' => '/api/v1/content/node/article/ent_1/revisions',
+                'allow' => 'GET',
+            ],
+            'api.cors.preflight.content_transitions' => [
+                'template' => '/api/v1/content/{entity_type}/{bundle}/{id}/transitions',
+                'requestPath' => '/api/v1/content/node/article/ent_1/transitions',
+                'allow' => 'POST',
+            ],
+            'api.cors.preflight.config_list' => [
+                'template' => '/api/v1/config',
+                'requestPath' => '/api/v1/config',
+                'allow' => 'GET',
+            ],
+            'api.cors.preflight.config_diff' => [
+                'template' => '/api/v1/config/diff',
+                'requestPath' => '/api/v1/config/diff',
+                'allow' => 'GET',
+            ],
+            'api.cors.preflight.config_item' => [
+                'template' => '/api/v1/config/{name}',
+                'requestPath' => '/api/v1/config/system.site',
+                'allow' => 'GET, PUT, DELETE',
+            ],
+            'api.cors.preflight.schema_index' => [
+                'template' => '/api/v1/schema',
+                'requestPath' => '/api/v1/schema',
+                'allow' => 'GET',
+            ],
+            'api.cors.preflight.schema_entity_type' => [
+                'template' => '/api/v1/schema/entities/{entity_type}',
+                'requestPath' => '/api/v1/schema/entities/node',
+                'allow' => 'GET',
+            ],
+            'api.cors.preflight.schema_bundle' => [
+                'template' => '/api/v1/schema/entities/{entity_type}/{bundle}',
+                'requestPath' => '/api/v1/schema/entities/node/article',
+                'allow' => 'GET',
+            ],
+            'api.cors.preflight.openapi' => [
+                'template' => '/api/v1/openapi.json',
+                'requestPath' => '/api/v1/openapi.json',
+                'allow' => 'GET',
+            ],
+        ];
+
+        foreach ($expectedPreflights as $routeName => $expected) {
+            self::assertTrue($routeCollection->has($routeName), sprintf('Missing preflight route "%s".', $routeName));
+            $route = $routeCollection->get($routeName);
+            self::assertSame(['OPTIONS'], $route->methods, $routeName);
+            self::assertSame($expected['template'], $route->path, $routeName);
+
+            $response = $httpKernel->handle($psr17->createServerRequest('OPTIONS', $expected['requestPath']));
+            self::assertSame(405, $response->getStatusCode(), $routeName);
+            self::assertSame($expected['allow'], $response->getHeaderLine('Allow'), $routeName);
+        }
+    }
 }

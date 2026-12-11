@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PhrameCms\Api\Tests\Http;
 
 use PhrameCms\Api\Http\Support\EntityHydrator;
+use PhrameCms\Entity\Exception\EntityNotFoundException;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -120,5 +121,22 @@ final class EntityHydratorTest extends TestCase
         self::assertSame('Grace Hopper', $page->items[0]->displayLabel());
         self::assertNull($page->items[1]->displayLabel);
         self::assertSame('person_2', $page->items[1]->displayLabel());
+    }
+
+    public function testRequireRecordArrayReturnsTypedRecordOrThrows(): void
+    {
+        $record = EntityHydrator::requireRecordArray(['entity' => ['id' => 'art_1', 0 => 'val']], 'entity');
+        self::assertSame(['id' => 'art_1', '0' => 'val'], $record);
+
+        try {
+            EntityHydrator::requireRecordArray([], 'entity');
+            self::fail('Expected EntityNotFoundException for missing key.');
+        } catch (EntityNotFoundException $e) {
+            self::assertSame('Entity payload missing from operation result.', $e->getMessage());
+        }
+
+        $this->expectException(EntityNotFoundException::class);
+        $this->expectExceptionMessage('Entity payload missing from operation result.');
+        EntityHydrator::requireRecordArray(['entity' => 'not-an-array'], 'entity');
     }
 }
