@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace PhrameCms\Api\Tests\Http;
 
 use PhrameCms\Api\Http\Support\EntityHydrator;
-use PhrameCms\Entity\Exception\EntityException;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 
 final class EntityHydratorTest extends TestCase
 {
@@ -62,7 +62,7 @@ final class EntityHydratorTest extends TestCase
 
     public function testHydrateRecordRejectsNonStringDisplayLabel(): void
     {
-        $this->expectException(EntityException::class);
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('displayLabel');
 
         EntityHydrator::hydrateRecord([

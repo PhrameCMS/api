@@ -17,6 +17,7 @@ use PhrameCms\Api\Serializer\ResourceSerializer;
 use PhrameCms\Config\Exception\ConfigException;
 use PhrameCms\Config\Exception\ConfigValidationException;
 use PhrameCms\Core\Contract\ActorInterface;
+use PhrameCms\Core\Exception\ValidationException;
 use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Schema\ValidationError;
 use PhrameCms\Core\Schema\ValidationResult;
@@ -86,7 +87,7 @@ final class ApiResponderTest extends TestCase
         $res500 = $responder->fromThrowable(new RuntimeException('Boom'), $request);
         self::assertSame(500, $res500->getStatusCode());
 
-        // jsonApi preserves custom headers (except overriding content-type)
+        // jsonApi preserves custom headers (except overriding content-type) and emits Cache-Control: private, no-store when authenticated
         $jsonApiRes = $responder->jsonApi(
             new JsonApiDocument(new ResourceObject('node--article', 'ent_1')),
             $request,
@@ -96,6 +97,22 @@ final class ApiResponderTest extends TestCase
         self::assertSame(201, $jsonApiRes->getStatusCode());
         self::assertSame('application/vnd.api+json', $jsonApiRes->getHeaderLine('Content-Type'));
         self::assertSame('/api/v1/content/node/article/ent_1', $jsonApiRes->getHeaderLine('Location'));
+        self::assertSame('private, no-store', $jsonApiRes->getHeaderLine('Cache-Control'));
+
+        // Explicit Cache-Control override (case-insensitive) is preserved; anonymous jsonApi does not force private, no-store
+        $customCacheRes = $responder->jsonApi(
+            new JsonApiDocument(new ResourceObject('node--article', 'ent_1')),
+            $request,
+            200,
+            ['cache-control' => 'no-cache'],
+        );
+        self::assertSame('no-cache', $customCacheRes->getHeaderLine('Cache-Control'));
+
+        $anonJsonApiRes = $responder->jsonApi(
+            new JsonApiDocument(new ResourceObject('node--article', 'ent_1')),
+            $request->withAttribute(ApiResponder::ANONYMOUS_ATTRIBUTE, true),
+        );
+        self::assertSame('', $anonJsonApiRes->getHeaderLine('Cache-Control'));
 
         // json preserves custom headers and defaults to 200 application/json
         $defaultJsonRes = $responder->json(['ok' => true], $request);
@@ -220,8 +237,8 @@ final class ApiResponderTest extends TestCase
         ] as $badRecord) {
             try {
                 EntityHydrator::hydrateRecord($badRecord);
-                self::fail('Expected EntityException for record.');
-            } catch (EntityException $e) {
+                self::fail('Expected RuntimeException for record.');
+            } catch (RuntimeException $e) {
                 self::assertNotSame('', $e->getMessage());
             }
         }
@@ -233,8 +250,8 @@ final class ApiResponderTest extends TestCase
         ] as $badPage) {
             try {
                 EntityHydrator::hydratePage($badPage);
-                self::fail('Expected EntityException for page.');
-            } catch (EntityException $e) {
+                self::fail('Expected RuntimeException for page.');
+            } catch (RuntimeException $e) {
                 self::assertNotSame('', $e->getMessage());
             }
         }
@@ -408,9 +425,22 @@ final class ApiResponderTest extends TestCase
             self::assertSame('cache-corr-1', $res304->getHeaderLine('X-Correlation-Id'));
         }
 
-        // Non-matching If-None-Match -> 200 OK
-        $missRes = $responder->cacheableJsonApi($doc, $anonReq->withHeader('If-None-Match', '"different", '));
-        self::assertSame(200, $missRes->getStatusCode());
+        // Non-matching If-None-Match (including quoted ETag containing ",*,") -> 200 OK
+        foreach ([
+            '"different", ',
+            '"a,*,b"',
+            'W/"a,*,b"',
+        ] as $nonMatchingInm) {
+            $missRes = $responder->cacheableJsonApi($doc, $anonReq->withHeader('If-None-Match', $nonMatchingInm));
+            self::assertSame(200, $missRes->getStatusCode(), sprintf('Expected 200 for If-None-Match: %s', $nonMatchingInm));
+        }
+
+        // Comma inside a quoted ETag followed by real matching ETag still returns 304
+        $quotedCommaMatch = $responder->cacheableJsonApi(
+            $doc,
+            $anonReq->withHeader('If-None-Match', '"a,b", ' . $etag),
+        );
+        self::assertSame(304, $quotedCommaMatch->getStatusCode());
 
         // VaryHeader::merge deduplicates case-insensitively and preserves order
         $varyBase = $psr17->createResponse(200)->withHeader('Vary', 'Authorization, Accept');
@@ -434,5 +464,65 @@ final class ApiResponderTest extends TestCase
         } catch (InvalidArgumentException $e) {
             self::assertStringContainsString('-5', $e->getMessage());
         }
+    }
+
+    public function testWrappedStorageAndHydrationErrorsReturnRedacted500AndEmptyJsonArrayRejected(): void
+    {
+        $psr17 = new Psr17Factory();
+        $prodResponder = new ApiResponder(
+            $psr17,
+            $psr17,
+            new ProblemDetailsResponder($psr17, $psr17, debug: false),
+        );
+        $debugResponder = new ApiResponder(
+            $psr17,
+            $psr17,
+            new ProblemDetailsResponder($psr17, $psr17, debug: true),
+        );
+        $request = $psr17->createServerRequest('POST', '/api/v1/content/node/article');
+
+        $internalErrors = [
+            'wrapped entity DB error' => new EntityException(
+                'SQLSTATE[HY000]: General error: database is locked (already exists)',
+                0,
+                new RuntimeException('DB lock'),
+            ),
+            'wrapped config storage error' => new ConfigException(
+                'Disk write error at /var/lib/phrame/config',
+                0,
+                new RuntimeException('ENOSPC'),
+            ),
+            'file config storage I/O error' => new ConfigException(
+                'Failed to read configuration file "/var/lib/phrame/config/site.settings.json".',
+            ),
+            'hydration contract mismatch' => new RuntimeException('Serialized entity "fields" must be an array.'),
+        ];
+
+        foreach ($internalErrors as $label => $exception) {
+            $prodRes = $prodResponder->fromThrowable($exception, $request);
+            self::assertSame(500, $prodRes->getStatusCode(), $label);
+            self::assertSame('application/problem+json', $prodRes->getHeaderLine('Content-Type'), $label);
+            $prodJson = TestApiHarness::decodeJson($prodRes);
+            self::assertSame('An internal server error occurred.', $prodJson['detail'], $label);
+            self::assertArrayNotHasKey('errors', $prodJson, $label);
+            self::assertArrayNotHasKey('exception', $prodJson, $label);
+
+            $debugRes = $debugResponder->fromThrowable($exception, $request);
+            self::assertSame(500, $debugRes->getStatusCode(), $label);
+            $debugJson = TestApiHarness::decodeJson($debugRes);
+            self::assertSame($exception->getMessage(), $debugJson['detail'], $label);
+            self::assertSame($exception::class, $debugJson['exception'], $label);
+        }
+
+        // Empty JSON array [] MUST be rejected as type error (not treated as empty object {})
+        try {
+            $prodResponder->decodeJsonString('  []  ');
+            self::fail('Expected ValidationException for JSON array [].');
+        } catch (ValidationException $e) {
+            self::assertSame('type', $e->errors()[0]->keyword);
+        }
+
+        // Empty JSON object {} remains valid
+        self::assertSame([], $prodResponder->decodeJsonString('  {}  '));
     }
 }

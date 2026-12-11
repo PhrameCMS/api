@@ -5,10 +5,10 @@ declare(strict_types=1);
 namespace PhrameCms\Api\Http\Support;
 
 use DateTimeImmutable;
-use PhrameCms\Entity\Exception\EntityException;
 use PhrameCms\Entity\Model\EntityPage;
 use PhrameCms\Entity\Model\EntityRecord;
 use PhrameCms\Entity\Workflow\WorkflowState;
+use RuntimeException;
 use Throwable;
 
 final class EntityHydrator
@@ -16,7 +16,7 @@ final class EntityHydrator
     /**
      * @param array<array-key, mixed> $data
      *
-     * @throws EntityException
+     * @throws RuntimeException
      */
     public static function hydrateRecord(array $data): EntityRecord
     {
@@ -32,7 +32,7 @@ final class EntityHydrator
 
         $rawFields = $data['fields'] ?? null;
         if (!is_array($rawFields)) {
-            throw new EntityException('Serialized entity "fields" must be an array.');
+            throw new RuntimeException('Serialized entity "fields" must be an array.');
         }
 
         /** @var array<string, mixed> $fields */
@@ -43,19 +43,19 @@ final class EntityHydrator
 
         $state = WorkflowState::tryFrom($stateRaw);
         if ($state === null) {
-            throw new EntityException(sprintf('Serialized entity "%s" has invalid state "%s".', $id, $stateRaw));
+            throw new RuntimeException(sprintf('Serialized entity "%s" has invalid state "%s".', $id, $stateRaw));
         }
 
         try {
             $createdAt = new DateTimeImmutable($createdAtRaw);
             $updatedAt = new DateTimeImmutable($updatedAtRaw);
         } catch (Throwable $e) {
-            throw new EntityException(sprintf('Serialized entity "%s" has invalid timestamp.', $id), 0, $e);
+            throw new RuntimeException(sprintf('Serialized entity "%s" has invalid timestamp.', $id), 0, $e);
         }
 
         $displayLabel = $data['displayLabel'] ?? null;
         if ($displayLabel !== null && !is_string($displayLabel)) {
-            throw new EntityException('Serialized entity field "displayLabel" must be a string.');
+            throw new RuntimeException('Serialized entity field "displayLabel" must be a string.');
         }
 
         return new EntityRecord(
@@ -76,19 +76,19 @@ final class EntityHydrator
     /**
      * @param array<array-key, mixed> $data
      *
-     * @throws EntityException
+     * @throws RuntimeException
      */
     public static function hydratePage(array $data): EntityPage
     {
         $rawItems = $data['items'] ?? null;
         if (!is_array($rawItems)) {
-            throw new EntityException('Serialized entity page "items" must be an array.');
+            throw new RuntimeException('Serialized entity page "items" must be an array.');
         }
 
         $items = [];
         foreach ($rawItems as $rawItem) {
             if (!is_array($rawItem)) {
-                throw new EntityException('Serialized entity page item must be an array.');
+                throw new RuntimeException('Serialized entity page item must be an array.');
             }
 
             /** @var array<string, mixed> $itemMap */
@@ -101,7 +101,7 @@ final class EntityHydrator
         $offset = $data['offset'] ?? null;
 
         if (!is_int($total) || !is_int($limit) || !is_int($offset)) {
-            throw new EntityException('Serialized entity page pagination fields must be integers.');
+            throw new RuntimeException('Serialized entity page pagination fields must be integers.');
         }
 
         return new EntityPage(
@@ -119,7 +119,7 @@ final class EntityHydrator
     {
         $value = $data[$key] ?? null;
         if (!is_string($value)) {
-            throw new EntityException(sprintf('Serialized entity field "%s" must be a string.', $key));
+            throw new RuntimeException(sprintf('Serialized entity field "%s" must be a string.', $key));
         }
 
         return $value;

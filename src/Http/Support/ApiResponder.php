@@ -130,6 +130,10 @@ final readonly class ApiResponder
         int $status = 200,
         array $headers = [],
     ): ResponseInterface {
+        if (!$this->isAnonymousRequest($request) && !self::hasHeaderIgnoreCase($headers, 'cache-control')) {
+            $headers['Cache-Control'] = self::AUTHENTICATED_CACHE_CONTROL;
+        }
+
         return $this->json(
             payload: $document->toArray(),
             request: $request,
@@ -290,7 +294,7 @@ final readonly class ApiResponder
             );
         }
 
-        if (!is_array($decoded) || ($decoded !== [] && array_is_list($decoded))) {
+        if (!is_array($decoded) || !str_starts_with(ltrim($raw), '{')) {
             throw ValidationException::fromResult(
                 ValidationResult::invalid([
                     new ValidationError('', 'Request body must decode to a JSON object.', 'type'),
@@ -397,6 +401,10 @@ final readonly class ApiResponder
         }
 
         if ($exception instanceof EntityException) {
+            if ($exception->getPrevious() !== null) {
+                return $this->problemDetailsResponder->respond($exception, $request);
+            }
+
             if (str_contains($exception->getMessage(), 'already exists')) {
                 return $this->problemDetailsResponder->respond(
                     new HttpException(409, $exception->getMessage(), previous: $exception),
@@ -415,6 +423,10 @@ final readonly class ApiResponder
         }
 
         if ($exception instanceof ConfigException) {
+            if ($exception->getPrevious() !== null || self::isStorageIoConfigException($exception)) {
+                return $this->problemDetailsResponder->respond($exception, $request);
+            }
+
             return $this->problemDetailsResponder->respond(
                 ValidationException::fromResult(
                     ValidationResult::invalid([new ValidationError('', $exception->getMessage(), 'config')]),
@@ -481,6 +493,25 @@ final readonly class ApiResponder
         return $response;
     }
 
+    /**
+     * @param array<string, string> $headers
+     */
+    private static function hasHeaderIgnoreCase(array $headers, string $lowerHeaderName): bool
+    {
+        foreach (array_keys($headers) as $name) {
+            if (strtolower($name) === $lowerHeaderName) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static function isStorageIoConfigException(ConfigException $exception): bool
+    {
+        return str_starts_with($exception->getMessage(), 'Failed to ');
+    }
+
     private static function matchesIfNoneMatch(ServerRequestInterface $request, string $etag): bool
     {
         $headerLines = $request->getHeader('If-None-Match');
@@ -491,17 +522,16 @@ final readonly class ApiResponder
         $normalizedTarget = self::stripWeakEtagPrefix($etag);
 
         foreach ($headerLines as $line) {
-            foreach (explode(',', $line) as $candidate) {
-                $trimmed = trim($candidate);
-                if ($trimmed === '') {
-                    continue;
-                }
+            if (trim($line) === '*') {
+                return true;
+            }
 
-                if ($trimmed === '*') {
-                    return true;
-                }
+            if (preg_match_all('/(?:W\/)?"[^"]*"/', $line, $matches) <= 0) {
+                continue;
+            }
 
-                if (self::stripWeakEtagPrefix($trimmed) === $normalizedTarget) {
+            foreach ($matches[0] as $candidate) {
+                if (self::stripWeakEtagPrefix($candidate) === $normalizedTarget) {
                     return true;
                 }
             }
