@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace PhrameCms\Api\Tests\Http;
 
+use PhrameCms\Config\ConfigManager;
 use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\StreamInterface;
+use RuntimeException;
 
 final class ConfigControllerTest extends TestCase
 {
@@ -94,8 +97,25 @@ final class ConfigControllerTest extends TestCase
         $missingSnapshot = $harness->request('GET', '/api/v1/config/diff?snapshot_id=snap_missing', $readerToken);
         self::assertSame(404, $missingSnapshot->getStatusCode());
 
+        // ?directory= and other unrecognized params are rejected with 422 Problem Details
+        $directoryDiff = $harness->request('GET', '/api/v1/config/diff?directory=/etc', $readerToken);
+        self::assertSame(422, $directoryDiff->getStatusCode());
+        self::assertSame('application/problem+json', $directoryDiff->getHeaderLine('Content-Type'));
+        $directoryErrors = TestApiHarness::arr(TestApiHarness::decodeJson($directoryDiff)['errors']);
+        self::assertSame('directory', TestApiHarness::arr($directoryErrors[0])['path']);
+        self::assertSame('additionalProperties', TestApiHarness::arr($directoryErrors[0])['keyword']);
+
+        $pharDiff = $harness->request('GET', '/api/v1/config/diff?directory=phar:///tmp/test.phar', $readerToken);
+        self::assertSame(422, $pharDiff->getStatusCode());
+
         $conflictingDiff = $harness->request('GET', '/api/v1/config/diff?snapshot_id=a&directory=/tmp/x', $readerToken);
         self::assertSame(422, $conflictingDiff->getStatusCode());
+
+        $badDiffPrefix = $harness->request('GET', '/api/v1/config/diff?prefix[]=bad', $readerToken);
+        self::assertSame(422, $badDiffPrefix->getStatusCode());
+        $badDiffPrefixErrors = TestApiHarness::arr(TestApiHarness::decodeJson($badDiffPrefix)['errors']);
+        self::assertSame('prefix', TestApiHarness::arr($badDiffPrefixErrors[0])['path']);
+        self::assertSame('type', TestApiHarness::arr($badDiffPrefixErrors[0])['keyword']);
 
         // 6. Dry-run DELETE -> 200 zero delete; Live DELETE -> 200; Missing DELETE -> 404
         $dryDelete = $harness->request(
@@ -171,5 +191,178 @@ final class ConfigControllerTest extends TestCase
         $badDeleteQuery = $harness->request('DELETE', '/api/v1/config/site.settings?foo=bar', $writerToken);
         self::assertSame(422, $badDeleteQuery->getStatusCode());
         self::assertSame('application/problem+json', $badDeleteQuery->getHeaderLine('Content-Type'));
+    }
+
+    public function testPutRejectsMalformedJsonApiEnvelopesWithoutPersisting(): void
+    {
+        $harness = new TestApiHarness();
+        $readerToken = $harness->issueToken('cfg_reader', ['config.read']);
+        $writerToken = $harness->issueToken('cfg_writer', ['config.read', 'config.write']);
+
+        $malformedPayloads = [
+            'string attributes with config type' => [
+                'data' => [
+                    'type' => 'config',
+                    'attributes' => 'invalid',
+                ],
+            ],
+            'int attributes with config type and id' => [
+                'data' => [
+                    'type' => 'config',
+                    'id' => 'site.settings',
+                    'attributes' => 123,
+                ],
+            ],
+            'list attributes only' => [
+                'data' => [
+                    'attributes' => ['a', 'b'],
+                ],
+            ],
+            'null attributes only' => [
+                'data' => [
+                    'attributes' => null,
+                ],
+            ],
+        ];
+
+        foreach ($malformedPayloads as $label => $payload) {
+            $response = $harness->request('PUT', '/api/v1/config/site.settings', $writerToken, $payload);
+            self::assertSame(422, $response->getStatusCode(), $label);
+            self::assertSame('application/problem+json', $response->getHeaderLine('Content-Type'), $label);
+            $errors = TestApiHarness::arr(TestApiHarness::decodeJson($response)['errors']);
+            self::assertSame('data.attributes', TestApiHarness::arr($errors[0])['path'], $label);
+            self::assertSame('type', TestApiHarness::arr($errors[0])['keyword'], $label);
+        }
+
+        // Confirm nothing was persisted to active storage
+        self::assertSame(404, $harness->request('GET', '/api/v1/config/site.settings', $readerToken)->getStatusCode());
+
+        // Legitimate flat config map that happens to include an "attributes" key alongside other keys remains valid
+        $flatPut = $harness->request('PUT', '/api/v1/config/site.flat', $writerToken, [
+            'data' => [
+                'attributes' => 'custom-value',
+                'enabled' => true,
+            ],
+        ]);
+        self::assertSame(200, $flatPut->getStatusCode());
+        $storedFlat = TestApiHarness::arr(
+            TestApiHarness::decodeJson($harness->request('GET', '/api/v1/config/site.flat', $readerToken))['data'],
+        );
+        self::assertSame(['attributes' => 'custom-value', 'enabled' => true], $storedFlat['attributes']);
+    }
+
+    public function testDeleteExtractsReasonFromNonSeekableBodyStream(): void
+    {
+        $harness = new TestApiHarness();
+        $writerToken = $harness->issueToken('cfg_writer', ['config.read', 'config.write']);
+
+        self::assertSame(200, $harness->request(
+            'PUT',
+            '/api/v1/config/site.stream',
+            $writerToken,
+            ['enabled' => true],
+        )->getStatusCode());
+
+        $stream = new class ('{"reason":"Non-seekable delete reason"}') implements StreamInterface {
+            private bool $consumed = false;
+
+            public function __construct(private readonly string $contents) {}
+
+            public function __toString(): string
+            {
+                return $this->getContents();
+            }
+
+            public function close(): void {}
+
+            public function detach()
+            {
+                return null;
+            }
+
+            public function getSize(): int
+            {
+                return strlen($this->contents);
+            }
+
+            public function tell(): int
+            {
+                return $this->consumed ? strlen($this->contents) : 0;
+            }
+
+            public function eof(): bool
+            {
+                return $this->consumed;
+            }
+
+            public function isSeekable(): bool
+            {
+                return false;
+            }
+
+            public function seek(int $offset, int $whence = SEEK_SET): void
+            {
+                throw new RuntimeException('Stream is not seekable.');
+            }
+
+            public function rewind(): void
+            {
+                throw new RuntimeException('Stream is not seekable.');
+            }
+
+            public function isWritable(): bool
+            {
+                return false;
+            }
+
+            public function write(string $string): int
+            {
+                throw new RuntimeException('Stream is not writable.');
+            }
+
+            public function isReadable(): bool
+            {
+                return true;
+            }
+
+            public function read(int $length): string
+            {
+                return $this->getContents();
+            }
+
+            public function getContents(): string
+            {
+                if ($this->consumed) {
+                    return '';
+                }
+
+                $this->consumed = true;
+
+                return $this->contents;
+            }
+
+            public function getMetadata(?string $key = null): mixed
+            {
+                return $key === null ? [] : null;
+            }
+        };
+
+        $request = $harness->psr17
+            ->createServerRequest('DELETE', '/api/v1/config/site.stream')
+            ->withHeader('Authorization', 'Bearer ' . $writerToken)
+            ->withHeader('Content-Type', 'application/vnd.api+json')
+            ->withBody($stream);
+
+        $response = $harness->httpKernel->handle($request);
+        self::assertSame(200, $response->getStatusCode());
+        $meta = TestApiHarness::arr(TestApiHarness::decodeJson($response)['meta']);
+        self::assertTrue($meta['deleted']);
+        $snapshotId = TestApiHarness::str($meta['snapshotId']);
+
+        $configManager = $harness->kernel->container()->get(ConfigManager::class);
+        self::assertInstanceOf(ConfigManager::class, $configManager);
+        $snapshot = $configManager->getSnapshot($snapshotId);
+        self::assertNotNull($snapshot);
+        self::assertSame('Non-seekable delete reason', $snapshot->reason);
     }
 }
