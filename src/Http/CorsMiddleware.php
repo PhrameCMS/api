@@ -52,12 +52,12 @@ final readonly class CorsMiddleware implements MiddlewareInterface
 
         $originHeaders = $request->getHeader('Origin');
         if (count($originHeaders) !== 1) {
-            return $handler->handle($request);
+            return VaryHeader::merge($handler->handle($request), ['Origin']);
         }
 
         $allowedOrigin = $config->matchOrigin(trim($originHeaders[0]));
         if ($allowedOrigin === null) {
-            return $handler->handle($request);
+            return VaryHeader::merge($handler->handle($request), ['Origin']);
         }
 
         if (

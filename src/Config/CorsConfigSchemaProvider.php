@@ -29,7 +29,7 @@ final readonly class CorsConfigSchemaProvider implements ConfigSchemaProviderInt
                     'items' => [
                         'type' => 'string',
                         'minLength' => 1,
-                        'pattern' => '^(\\*|https?://[^/\\s]+)$',
+                        'pattern' => CorsConfig::ORIGIN_JSON_SCHEMA_PATTERN,
                     ],
                 ],
                 'allowed_methods' => [
@@ -44,7 +44,7 @@ final readonly class CorsConfigSchemaProvider implements ConfigSchemaProviderInt
                     'items' => [
                         'type' => 'string',
                         'minLength' => 1,
-                        'pattern' => '^[A-Za-z0-9-]+$',
+                        'pattern' => CorsConfig::HEADER_NAME_JSON_SCHEMA_PATTERN,
                     ],
                 ],
                 'exposed_headers' => [
@@ -52,7 +52,7 @@ final readonly class CorsConfigSchemaProvider implements ConfigSchemaProviderInt
                     'items' => [
                         'type' => 'string',
                         'minLength' => 1,
-                        'pattern' => '^[A-Za-z0-9-]+$',
+                        'pattern' => CorsConfig::HEADER_NAME_JSON_SCHEMA_PATTERN,
                     ],
                 ],
                 'allow_credentials' => [
@@ -77,7 +77,7 @@ final readonly class CorsConfigSchemaProvider implements ConfigSchemaProviderInt
                             'allowed_origins' => [
                                 'items' => [
                                     'type' => 'string',
-                                    'pattern' => '^https?://[^/\\s]+$',
+                                    'pattern' => CorsConfig::STRICT_ORIGIN_JSON_SCHEMA_PATTERN,
                                 ],
                             ],
                         ],

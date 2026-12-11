@@ -48,7 +48,10 @@ final readonly class CorsConfig
         'DELETE',
     ];
 
-    public const string ORIGIN_PATTERN = '/\A(\*|https?:\/\/[^\/\s]+)\z/';
+    public const string STRICT_ORIGIN_JSON_SCHEMA_PATTERN = '^https?://([A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*|\\[[0-9A-Fa-f:]+\\])(:[0-9]{1,5})?$';
+    public const string ORIGIN_JSON_SCHEMA_PATTERN = '^(\\*|https?://([A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*|\\[[0-9A-Fa-f:]+\\])(:[0-9]{1,5})?)$';
+    public const string HEADER_NAME_JSON_SCHEMA_PATTERN = '^[A-Za-z0-9-]+$';
+    public const string ORIGIN_PATTERN = '/\A(\*|https?:\/\/([A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?)\z/';
     public const string HEADER_NAME_PATTERN = '/\A[A-Za-z0-9-]+\z/';
 
     /** @var list<string> */
@@ -103,8 +106,8 @@ final readonly class CorsConfig
      */
     public static function fromArray(array $data): self
     {
-        $result = self::validateArray($data);
-        if (!$result->isValid()) {
+        if (!self::hasKnownKeysAndScalarShape($data)) {
+            $result = self::validateArray($data);
             throw ConfigValidationException::fromResult(self::CONFIG_KEY, $result);
         }
 
@@ -129,6 +132,47 @@ final readonly class CorsConfig
             allowCredentials: $allowCredentials,
             maxAge: $maxAge,
         );
+    }
+
+    /**
+     * Fast structural pre-check so `fromArray()` delegates full validation to `__construct()` exactly once.
+     *
+     * @param array<array-key, mixed> $data
+     */
+    private static function hasKnownKeysAndScalarShape(array $data): bool
+    {
+        foreach (array_keys($data) as $key) {
+            if (!in_array((string) $key, self::KNOWN_KEYS, true)) {
+                return false;
+            }
+        }
+
+        foreach (['allowed_origins', 'allowed_methods', 'allowed_headers', 'exposed_headers'] as $listKey) {
+            if (!array_key_exists($listKey, $data)) {
+                continue;
+            }
+
+            $list = $data[$listKey];
+            if (!is_array($list) || !array_is_list($list)) {
+                return false;
+            }
+
+            foreach ($list as $item) {
+                if (!is_string($item)) {
+                    return false;
+                }
+            }
+        }
+
+        if (array_key_exists('allow_credentials', $data) && !is_bool($data['allow_credentials'])) {
+            return false;
+        }
+
+        if (array_key_exists('max_age', $data) && !is_int($data['max_age'])) {
+            return false;
+        }
+
+        return true;
     }
 
     /**

@@ -76,15 +76,24 @@ final class CorsMiddlewareTest extends TestCase
             self::assertSame('api.cors', $e->configName());
         }
 
-        // Other invalid payloads rejected by both CorsConfig::validateArray and ConfigManager schema validation
+        // Other invalid payloads (including '*' + allow_credentials: true and malformed RFC 6454 origins)
+        // MUST be rejected by CorsConfig::validateArray, CorsConfig::fromArray, ConfigManager::validate, and PUT /api/v1/config/api.cors
         $harness = new TestApiHarness();
         $configManager = $harness->kernel->container()->get(ConfigManager::class);
         self::assertInstanceOf(ConfigManager::class, $configManager);
+        $configWriterToken = $harness->issueToken('cors_writer', ['config.read', 'config.write']);
 
         $invalidPayloads = [
+            $invalidCombo,
             ['unknown_key' => true],
             ['allowed_origins' => 'https://example.com'],
+            ['allowed_origins' => ['a' => 'https://example.com']],
+            ['allowed_origins' => [123]],
             ['allowed_origins' => ['https://example.com/with-path']],
+            ['allowed_origins' => ['https://example.com?query=1']],
+            ['allowed_origins' => ['https://example.com#fragment']],
+            ['allowed_origins' => ['https://user@example.com']],
+            ['allowed_origins' => ["https://example.com\x00"]],
             ['allowed_origins' => ['ftp://example.com']],
             ['allowed_methods' => 'GET'],
             ['allowed_methods' => ['TRACE']],
@@ -104,6 +113,13 @@ final class CorsMiddlewareTest extends TestCase
             );
 
             try {
+                CorsConfig::fromArray($payload);
+                self::fail(sprintf('Expected CorsConfig::fromArray to reject %s.', json_encode($payload, JSON_THROW_ON_ERROR)));
+            } catch (ConfigValidationException $e) {
+                self::assertSame('api.cors', $e->configName());
+            }
+
+            try {
                 $configManager->validate('api.cors', $payload);
                 self::fail(sprintf('Expected ConfigManager::validate to reject %s.', json_encode($payload, JSON_THROW_ON_ERROR)));
             } catch (ConfigValidationException $e) {
@@ -111,23 +127,69 @@ final class CorsMiddlewareTest extends TestCase
             }
         }
 
-        // Valid config passes both
+        // End-to-end HTTP PUT /api/v1/config/api.cors rejects '*' + allow_credentials: true and malformed origins with 422
+        foreach ([
+            $invalidCombo,
+            ['allowed_origins' => ['https://example.com?a=1']],
+            ['allowed_origins' => ['https://user@example.com']],
+        ] as $httpInvalid) {
+            $putRes = $harness->request('PUT', '/api/v1/config/api.cors', $configWriterToken, ['data' => $httpInvalid]);
+            self::assertSame(422, $putRes->getStatusCode(), json_encode($httpInvalid, JSON_THROW_ON_ERROR));
+            self::assertSame('application/problem+json', $putRes->getHeaderLine('Content-Type'));
+        }
+
+        // Valid config with custom non-default lists, IPv6 origin, and boundary max_age passes both
         $valid = [
-            'allowed_origins' => ['https://app.example.com', 'http://localhost:3000'],
-            'allowed_methods' => ['GET', 'HEAD', 'OPTIONS'],
+            'allowed_origins' => ['https://app.example.com', 'http://localhost:3000', 'http://[::1]:3000'],
+            'allowed_methods' => ['GET', 'POST', 'PATCH'],
             'allowed_headers' => ['Authorization', 'Content-Type', 'If-None-Match'],
-            'exposed_headers' => ['ETag', 'X-Correlation-Id'],
+            'exposed_headers' => ['X-Custom-Expose'],
             'allow_credentials' => true,
-            'max_age' => 3600,
+            'max_age' => 86400,
         ];
         self::assertTrue($provider->validate($valid)->isValid());
         $configManager->validate('api.cors', $valid);
 
         $parsed = CorsConfig::fromArray($valid);
         self::assertTrue($parsed->isEnabled());
+        self::assertSame(['GET', 'POST', 'PATCH'], $parsed->allowedMethods);
+        self::assertSame(['X-Custom-Expose'], $parsed->exposedHeaders);
+        self::assertSame(86400, $parsed->maxAge);
         self::assertSame('https://app.example.com', $parsed->matchOrigin('https://app.example.com'));
+        self::assertSame('http://[::1]:3000', $parsed->matchOrigin('http://[::1]:3000'));
         self::assertNull($parsed->matchOrigin('https://evil.example.com'));
         self::assertNull($parsed->matchOrigin(''));
+
+        // Lower boundary max_age: 0 is valid
+        $zeroMaxAge = ['allowed_origins' => ['https://app.example.com'], 'max_age' => 0];
+        $configManager->validate('api.cors', $zeroMaxAge);
+        self::assertSame(0, CorsConfig::fromArray($zeroMaxAge)->maxAge);
+
+        // Verify custom non-default allowed_methods and exposed_headers flow through CorsMiddleware
+        $customMiddleware = new CorsMiddleware($psr17, config: $parsed);
+        $noopHandler = new class ($psr17) implements RequestHandlerInterface {
+            public function __construct(private readonly Psr17Factory $psr17) {}
+
+            public function handle(ServerRequestInterface $request): ResponseInterface
+            {
+                return $this->psr17->createResponse(200);
+            }
+        };
+        $customPreflight = $customMiddleware->process(
+            $psr17->createServerRequest('OPTIONS', '/api/v1/content/content/article')
+                ->withHeader('Origin', 'https://app.example.com')
+                ->withHeader('Access-Control-Request-Method', 'POST'),
+            $noopHandler,
+        );
+        self::assertSame('GET, POST, PATCH', $customPreflight->getHeaderLine('Access-Control-Allow-Methods'));
+        self::assertSame('86400', $customPreflight->getHeaderLine('Access-Control-Max-Age'));
+
+        $customActual = $customMiddleware->process(
+            $psr17->createServerRequest('GET', '/api/v1/content/content/article')
+                ->withHeader('Origin', 'https://app.example.com'),
+            $noopHandler,
+        );
+        self::assertSame('X-Custom-Expose', $customActual->getHeaderLine('Access-Control-Expose-Headers'));
 
         // Wildcard without credentials is allowed and returns '*'
         $wildcard = CorsConfig::fromArray(['allowed_origins' => ['*'], 'allow_credentials' => false]);
@@ -208,7 +270,7 @@ final class CorsMiddlewareTest extends TestCase
         self::assertSame('Authorization, Accept, Origin', $actualRes->getHeaderLine('Vary'));
         self::assertSame(2, $nextCalls);
 
-        // 2c. Disallowed origin receives zero Access-Control-Allow-Origin
+        // 2c. Disallowed origin receives zero Access-Control-Allow-Origin, but STILL merges Vary: Origin to prevent shared-cache poisoning
         $disallowedRes = $middleware->process(
             $psr17->createServerRequest('GET', '/api/v1/content/content/article')
                 ->withHeader('Origin', 'https://evil.example.com'),
@@ -217,15 +279,16 @@ final class CorsMiddlewareTest extends TestCase
         self::assertSame(200, $disallowedRes->getStatusCode());
         self::assertSame('', $disallowedRes->getHeaderLine('Access-Control-Allow-Origin'));
         self::assertSame('', $disallowedRes->getHeaderLine('Access-Control-Allow-Credentials'));
-        self::assertSame('Authorization, Accept', $disallowedRes->getHeaderLine('Vary'));
+        self::assertSame('Authorization, Accept, Origin', $disallowedRes->getHeaderLine('Vary'));
         self::assertSame(3, $nextCalls);
 
-        // 2d. Missing Origin or multiple Origin headers -> no CORS headers
+        // 2d. Missing Origin or multiple Origin headers -> no CORS headers, but STILL merges Vary: Origin when CORS is enabled
         $noOriginRes = $middleware->process(
             $psr17->createServerRequest('GET', '/api/v1/content/content/article'),
             $downstream,
         );
         self::assertSame('', $noOriginRes->getHeaderLine('Access-Control-Allow-Origin'));
+        self::assertSame('Authorization, Accept, Origin', $noOriginRes->getHeaderLine('Vary'));
 
         $multiOriginRes = $middleware->process(
             $psr17->createServerRequest('GET', '/api/v1/content/content/article')
@@ -234,6 +297,7 @@ final class CorsMiddlewareTest extends TestCase
             $downstream,
         );
         self::assertSame('', $multiOriginRes->getHeaderLine('Access-Control-Allow-Origin'));
+        self::assertSame('Authorization, Accept, Origin', $multiOriginRes->getHeaderLine('Vary'));
 
         // 2e. Non-/api/v1/ path (e.g. /admin/*) never receives API CORS headers
         $adminRes = $middleware->process(
@@ -378,7 +442,7 @@ final class CorsMiddlewareTest extends TestCase
         $etag = $allowedGet->getHeaderLine('ETag');
         self::assertNotSame('', $etag);
 
-        // 2d. Conditional 304 Not Modified also includes CORS headers and merged Vary
+        // 2d. Conditional 304 Not Modified also includes CORS headers and merged Vary (including without Origin & disallowed Origin)
         $conditionalGet = $harness->request('GET', '/api/v1/content/content/article', headers: [
             'Origin' => 'https://frontend.example.com',
             'If-None-Match' => $etag,
@@ -386,6 +450,21 @@ final class CorsMiddlewareTest extends TestCase
         self::assertSame(304, $conditionalGet->getStatusCode());
         self::assertSame('https://frontend.example.com', $conditionalGet->getHeaderLine('Access-Control-Allow-Origin'));
         self::assertSame('Authorization, Accept, Origin', $conditionalGet->getHeaderLine('Vary'));
+
+        $noOrigin304 = $harness->request('GET', '/api/v1/content/content/article', headers: [
+            'If-None-Match' => $etag,
+        ]);
+        self::assertSame(304, $noOrigin304->getStatusCode());
+        self::assertSame('', $noOrigin304->getHeaderLine('Access-Control-Allow-Origin'));
+        self::assertSame('Authorization, Accept, Origin', $noOrigin304->getHeaderLine('Vary'));
+
+        $disallowedOrigin304 = $harness->request('GET', '/api/v1/content/content/article', headers: [
+            'Origin' => 'https://evil.example.com',
+            'If-None-Match' => $etag,
+        ]);
+        self::assertSame(304, $disallowedOrigin304->getStatusCode());
+        self::assertSame('', $disallowedOrigin304->getHeaderLine('Access-Control-Allow-Origin'));
+        self::assertSame('Authorization, Accept, Origin', $disallowedOrigin304->getHeaderLine('Vary'));
 
         // 2e. Unknown /api/v1/* path STILL returns 404 Not Found (preflight routes do not mask 404s)
         $unknown = $harness->request('GET', '/api/v1/does-not-exist', headers: [
