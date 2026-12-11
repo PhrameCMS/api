@@ -364,4 +364,37 @@ final class QueryParserTest extends TestCase
             self::assertStringContainsString('Max includes', $e->getMessage());
         }
     }
+
+    public function testMinimumBoundaryConstructorAndWhitespaceAndMultiErrorEdgeCases(): void
+    {
+        $minParser = new QueryParser(defaultLimit: 1, maxLimit: 1, maxSortClauses: 1, maxIncludes: 1);
+        $parsed = $minParser->parse([
+            'sort' => '- title',
+            'page' => ['limit' => ' 1 ', 'offset' => ' 0 '],
+            'include' => ' author ',
+            'dry_run' => ' true ',
+        ]);
+        self::assertSame([['field' => 'title', 'direction' => 'desc']], $parsed->sort);
+        self::assertSame(1, $parsed->limit);
+        self::assertSame(0, $parsed->offset);
+        self::assertSame(['author'], $parsed->include);
+        self::assertTrue($parsed->dryRun);
+        self::assertFalse($minParser->parse(['dry_run' => ' false '])->dryRun);
+        self::assertSame([['field' => 'slug', 'direction' => 'asc']], $minParser->parse(['sort' => '+ slug'])->sort);
+
+        // Whitespace-only filter/fields keys, non-string fields map values, and multi-error collection
+        try {
+            $minParser->parse([
+                'filter' => ['   ' => 'a', '' => 'b'],
+                'fields' => ['   ' => 'title', 'article' => ['x']],
+            ]);
+            self::fail('Expected ValidationException for malformed filter/fields maps.');
+        } catch (ValidationException $e) {
+            self::assertCount(4, $e->errors());
+            $errorsByPath = $e->validationResult()->errorsByPath();
+            self::assertCount(2, $errorsByPath['filter'] ?? []);
+            self::assertArrayHasKey('fields', $errorsByPath);
+            self::assertArrayHasKey('fields.article', $errorsByPath);
+        }
+    }
 }

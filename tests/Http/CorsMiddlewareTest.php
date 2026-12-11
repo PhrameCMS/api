@@ -13,11 +13,9 @@ use PhrameCms\Config\ConfigManager;
 use PhrameCms\Config\ConfigModule;
 use PhrameCms\Config\Contract\ConfigStorageInterface;
 use PhrameCms\Config\Exception\ConfigValidationException;
-use PhrameCms\Core\Contract\ActorInterface;
 use PhrameCms\Core\Kernel;
 use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\OperationRequest;
-use PhrameCms\Core\Security\ActorType;
 use PhrameCms\Database\DatabaseModule;
 use PhrameCms\Entity\EntityModule;
 use PhrameCms\Routing\HttpKernel;
@@ -364,7 +362,7 @@ final class CorsMiddlewareTest extends TestCase
         self::assertInstanceOf(RoleRepositoryInterface::class, $roles);
 
         // Seed article bundle + published article + grant anonymous read_published
-        $ctx = new ExecutionContext($this->systemActor(), 'seed-cors');
+        $ctx = new ExecutionContext(TestApiHarness::systemActor(), 'seed-cors');
         $harness->operationBus->execute(new OperationRequest('entity_type.create', ['id' => 'content', 'label' => 'Content'], $ctx));
         $harness->operationBus->execute(new OperationRequest('bundle.create', ['entity_type' => 'content', 'id' => 'article', 'label' => 'Article'], $ctx));
         $harness->operationBus->execute(new OperationRequest('field_storage.create', ['entity_type' => 'content', 'name' => 'title', 'type' => 'string'], $ctx));
@@ -472,7 +470,7 @@ final class CorsMiddlewareTest extends TestCase
         ]);
         self::assertSame(404, $unknown->getStatusCode());
 
-        // 3. Standalone kernel (without UserModule): OPTIONS without CORS enabled returns 405 Method Not Allowed
+        // 3. Standalone kernel (without UserModule): OPTIONS without CORS enabled returns 405 + exact Allow on all 11 routes
         $standaloneKernel = new Kernel([
             new DatabaseModule('memory'),
             new ConfigModule(),
@@ -486,38 +484,23 @@ final class CorsMiddlewareTest extends TestCase
         self::assertInstanceOf(HttpKernel::class, $standaloneHttp);
         self::assertInstanceOf(Psr17Factory::class, $psr17);
 
-        $standaloneOptions = $standaloneHttp->handle($psr17->createServerRequest('OPTIONS', '/api/v1/content/content/article'));
-        self::assertSame(405, $standaloneOptions->getStatusCode());
-        self::assertSame('GET, POST', $standaloneOptions->getHeaderLine('Allow'));
-    }
-
-    private function systemActor(): ActorInterface
-    {
-        return new class implements ActorInterface {
-            public function id(): string
-            {
-                return 'system_seed';
-            }
-
-            public function type(): ActorType
-            {
-                return ActorType::Agent;
-            }
-
-            public function scopes(): array
-            {
-                return ['*'];
-            }
-
-            public function onBehalfOf(): ?string
-            {
-                return null;
-            }
-
-            public function sessionId(): ?string
-            {
-                return null;
-            }
-        };
+        $expectedPreflightRoutes = [
+            '/api/v1/content/content/article' => 'GET, POST',
+            '/api/v1/content/content/article/art_1' => 'GET, PATCH, DELETE',
+            '/api/v1/content/content/article/art_1/revisions' => 'GET',
+            '/api/v1/content/content/article/art_1/transitions' => 'POST',
+            '/api/v1/config' => 'GET',
+            '/api/v1/config/diff' => 'GET',
+            '/api/v1/config/site.settings' => 'GET, PUT, DELETE',
+            '/api/v1/schema' => 'GET',
+            '/api/v1/schema/entities/content' => 'GET',
+            '/api/v1/schema/entities/content/article' => 'GET',
+            '/api/v1/openapi.json' => 'GET',
+        ];
+        foreach ($expectedPreflightRoutes as $path => $expectedAllow) {
+            $standaloneOptions = $standaloneHttp->handle($psr17->createServerRequest('OPTIONS', $path));
+            self::assertSame(405, $standaloneOptions->getStatusCode(), $path);
+            self::assertSame($expectedAllow, $standaloneOptions->getHeaderLine('Allow'), $path);
+        }
     }
 }

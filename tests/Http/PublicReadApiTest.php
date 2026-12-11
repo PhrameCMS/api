@@ -4,10 +4,8 @@ declare(strict_types=1);
 
 namespace PhrameCms\Api\Tests\Http;
 
-use PhrameCms\Core\Contract\ActorInterface;
 use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\OperationRequest;
-use PhrameCms\Core\Security\ActorType;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Model\Role;
 use PhrameCms\User\Security\AuthenticatedActor;
@@ -311,34 +309,7 @@ final class PublicReadApiTest extends TestCase
 
     private function seedSchemaAndContent(TestApiHarness $harness): void
     {
-        $systemActor = new class implements ActorInterface {
-            public function id(): string
-            {
-                return 'system_seed';
-            }
-
-            public function type(): ActorType
-            {
-                return ActorType::Agent;
-            }
-
-            public function scopes(): array
-            {
-                return ['*'];
-            }
-
-            public function onBehalfOf(): ?string
-            {
-                return null;
-            }
-
-            public function sessionId(): ?string
-            {
-                return null;
-            }
-        };
-
-        $ctx = new ExecutionContext($systemActor, 'seed-public-read');
+        $ctx = new ExecutionContext(TestApiHarness::systemActor(), 'seed-public-read');
         $ops = [
             // profile/author
             ['entity_type.create', ['id' => 'profile', 'label' => 'Profile']],

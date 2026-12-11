@@ -71,11 +71,15 @@ final class ConfigControllerTest extends TestCase
         )->getStatusCode());
 
         // 4. GET list with ?prefix= and GET single
-        $listAll = TestApiHarness::decodeJson($harness->request('GET', '/api/v1/config?prefix=site.', $readerToken));
+        $listAllRes = $harness->request('GET', '/api/v1/config?prefix=site.', $readerToken);
+        self::assertSame(200, $listAllRes->getStatusCode());
+        $listAll = TestApiHarness::decodeJson($listAllRes);
         self::assertSame(2, TestApiHarness::arr($listAll['meta'])['count']);
         self::assertSame(['site.settings', 'site.theme'], array_column(TestApiHarness::arr($listAll['data']), 'id'));
 
-        $getSettings = TestApiHarness::arr(TestApiHarness::decodeJson($harness->request('GET', '/api/v1/config/site.settings', $readerToken))['data']);
+        $getSettingsRes = $harness->request('GET', '/api/v1/config/site.settings', $readerToken);
+        self::assertSame(200, $getSettingsRes->getStatusCode());
+        $getSettings = TestApiHarness::arr(TestApiHarness::decodeJson($getSettingsRes)['data']);
         self::assertSame('config', $getSettings['type']);
         self::assertSame('site.settings', $getSettings['id']);
         self::assertSame(['locale' => 'en', 'name' => 'PhrameCMS'], $getSettings['attributes']);
@@ -93,6 +97,14 @@ final class ConfigControllerTest extends TestCase
         self::assertSame(200, $diffRes->getStatusCode());
         $diffMeta = TestApiHarness::arr(TestApiHarness::decodeJson($diffRes)['meta']);
         self::assertFalse($diffMeta['empty']);
+
+        $diffMatchingPrefix = $harness->request('GET', '/api/v1/config/diff?snapshot_id=' . $snapshotId . '&prefix=site.settings', $readerToken);
+        self::assertSame(200, $diffMatchingPrefix->getStatusCode());
+        self::assertFalse(TestApiHarness::arr(TestApiHarness::decodeJson($diffMatchingPrefix)['meta'])['empty']);
+
+        $diffOtherPrefix = $harness->request('GET', '/api/v1/config/diff?snapshot_id=' . $snapshotId . '&prefix=other.', $readerToken);
+        self::assertSame(200, $diffOtherPrefix->getStatusCode());
+        self::assertTrue(TestApiHarness::arr(TestApiHarness::decodeJson($diffOtherPrefix)['meta'])['empty']);
 
         $missingSnapshot = $harness->request('GET', '/api/v1/config/diff?snapshot_id=snap_missing', $readerToken);
         self::assertSame(404, $missingSnapshot->getStatusCode());
@@ -147,7 +159,14 @@ final class ConfigControllerTest extends TestCase
             $writerToken,
         );
         self::assertSame(200, $liveDelete->getStatusCode());
-        self::assertTrue(TestApiHarness::arr(TestApiHarness::decodeJson($liveDelete)['meta'])['deleted']);
+        $liveDeleteMeta = TestApiHarness::arr(TestApiHarness::decodeJson($liveDelete)['meta']);
+        self::assertTrue($liveDeleteMeta['deleted']);
+        $deleteSnapshotId = TestApiHarness::str($liveDeleteMeta['snapshotId']);
+        $configManager = $harness->kernel->container()->get(ConfigManager::class);
+        self::assertInstanceOf(ConfigManager::class, $configManager);
+        $deleteSnapshot = $configManager->getSnapshot($deleteSnapshotId);
+        self::assertNotNull($deleteSnapshot);
+        self::assertSame('Cleanup', $deleteSnapshot->reason);
         self::assertSame(404, $harness->request('GET', '/api/v1/config/site.theme', $readerToken)->getStatusCode());
 
         $missingDelete = $harness->request('DELETE', '/api/v1/config/site.theme', $writerToken);
@@ -191,6 +210,27 @@ final class ConfigControllerTest extends TestCase
         $badDeleteQuery = $harness->request('DELETE', '/api/v1/config/site.settings?foo=bar', $writerToken);
         self::assertSame(422, $badDeleteQuery->getStatusCode());
         self::assertSame('application/problem+json', $badDeleteQuery->getHeaderLine('Content-Type'));
+
+        // Non-string ?reason[]=bad on DELETE -> 422
+        $badDeleteReasonQuery = $harness->request('DELETE', '/api/v1/config/site.settings?reason[]=bad', $writerToken);
+        self::assertSame(422, $badDeleteReasonQuery->getStatusCode());
+        $badDeleteReasonErrors = TestApiHarness::arr(TestApiHarness::decodeJson($badDeleteReasonQuery)['errors']);
+        self::assertSame('reason', TestApiHarness::arr($badDeleteReasonErrors[0])['path']);
+
+        // Malformed PUT payloads: non-object data, wrong data.type, non-string reason/meta.reason -> 422
+        $badPutCases = [
+            ['payload' => ['data' => 'not-an-object'], 'path' => 'data'],
+            ['payload' => ['data' => ['a', 'b']], 'path' => 'data'],
+            ['payload' => ['data' => ['type' => 'other', 'attributes' => ['k' => 'v']]], 'path' => 'data.type'],
+            ['payload' => ['data' => ['k' => 'v'], 'reason' => 123], 'path' => 'reason'],
+            ['payload' => ['data' => ['k' => 'v'], 'meta' => ['reason' => ['bad']]], 'path' => 'meta.reason'],
+        ];
+        foreach ($badPutCases as $case) {
+            $res = $harness->request('PUT', '/api/v1/config/site.settings', $writerToken, $case['payload']);
+            self::assertSame(422, $res->getStatusCode(), json_encode($case['payload'], JSON_THROW_ON_ERROR));
+            $errors = TestApiHarness::arr(TestApiHarness::decodeJson($res)['errors']);
+            self::assertSame($case['path'], TestApiHarness::arr($errors[0])['path']);
+        }
     }
 
     public function testPutRejectsMalformedJsonApiEnvelopesWithoutPersisting(): void

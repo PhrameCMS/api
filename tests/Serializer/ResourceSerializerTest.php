@@ -141,13 +141,32 @@ final class ResourceSerializerTest extends TestCase
         self::assertIsString($document->links['next']);
         self::assertIsString($document->links['last']);
 
-        self::assertStringContainsString('page%5Boffset%5D=2', $document->links['self']);
-        self::assertStringContainsString('page%5Boffset%5D=0', $document->links['first']);
-        self::assertStringContainsString('page%5Boffset%5D=0', $document->links['prev']);
-        self::assertStringContainsString('page%5Boffset%5D=4', $document->links['next']);
-        self::assertStringContainsString('page%5Boffset%5D=6', $document->links['last']);
-        self::assertStringContainsString('sort=-created_at%2Ctitle', $document->links['self']);
-        self::assertStringContainsString('include=author', $document->links['self']);
+        self::assertSame(
+            '/api/v1/content/content/article?filter%5Bstate%5D=published&sort=-created_at%2Ctitle&fields%5Barticle%5D=title&include=author&page%5Blimit%5D=2&page%5Boffset%5D=2',
+            $document->links['self'],
+        );
+        self::assertSame(
+            '/api/v1/content/content/article?filter%5Bstate%5D=published&sort=-created_at%2Ctitle&fields%5Barticle%5D=title&include=author&page%5Blimit%5D=2&page%5Boffset%5D=0',
+            $document->links['first'],
+        );
+        self::assertSame(
+            '/api/v1/content/content/article?filter%5Bstate%5D=published&sort=-created_at%2Ctitle&fields%5Barticle%5D=title&include=author&page%5Blimit%5D=2&page%5Boffset%5D=0',
+            $document->links['prev'],
+        );
+        self::assertSame(
+            '/api/v1/content/content/article?filter%5Bstate%5D=published&sort=-created_at%2Ctitle&fields%5Barticle%5D=title&include=author&page%5Blimit%5D=2&page%5Boffset%5D=4',
+            $document->links['next'],
+        );
+        self::assertSame(
+            '/api/v1/content/content/article?filter%5Bstate%5D=published&sort=-created_at%2Ctitle&fields%5Barticle%5D=title&include=author&page%5Blimit%5D=2&page%5Boffset%5D=6',
+            $document->links['last'],
+        );
+
+        // Default serializeCollection() uses publicView: false and retains createdBy/updatedBy
+        $defaultAuthDoc = $serializer->serializeCollection($page, '/api/v1/content/content/article', new ApiQuery());
+        self::assertIsArray($defaultAuthDoc->data);
+        self::assertSame('usr_1', $defaultAuthDoc->data[0]->attributes['createdBy']);
+        self::assertSame('usr_2', $defaultAuthDoc->data[0]->attributes['updatedBy']);
     }
 
     public function testSerializesFirstLastAndEmptyCollectionLinksCorrectly(): void

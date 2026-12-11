@@ -16,7 +16,6 @@ use PhrameCms\Api\Query\QueryParser;
 use PhrameCms\Api\Serializer\ResourceSerializer;
 use PhrameCms\Config\Exception\ConfigException;
 use PhrameCms\Config\Exception\ConfigValidationException;
-use PhrameCms\Core\Contract\ActorInterface;
 use PhrameCms\Core\Exception\ValidationException;
 use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Schema\ValidationError;
@@ -54,6 +53,24 @@ final class ApiResponderTest extends TestCase
         self::assertSame('application/problem+json', $response->getHeaderLine('Content-Type'));
         self::assertSame('Bearer', $response->getHeaderLine('WWW-Authenticate'));
         self::assertSame('direct-corr-1', $response->getHeaderLine('X-Correlation-Id'));
+        $unauthJson = TestApiHarness::decodeJson($response);
+        self::assertSame(ApiResponder::UNAUTHORIZED_TYPE, $unauthJson['type']);
+        self::assertSame('Unauthorized', $unauthJson['title']);
+        self::assertSame(401, $unauthJson['status']);
+        self::assertSame('Authentication required.', $unauthJson['detail']);
+
+        // 401 HttpException with empty message falls back to 'Authentication required.' and preserves headers
+        $responder = new ApiResponder(
+            $harness->psr17,
+            $harness->psr17,
+            new ProblemDetailsResponder($harness->psr17, $harness->psr17, debug: false),
+        );
+        $empty401 = $responder->fromThrowable(new HttpException(401, '', ['WWW-Authenticate' => 'Bearer realm="api"']), $request);
+        self::assertSame(401, $empty401->getStatusCode());
+        self::assertSame('Bearer realm="api"', $empty401->getHeaderLine('WWW-Authenticate'));
+        $empty401Json = TestApiHarness::decodeJson($empty401);
+        self::assertSame(ApiResponder::UNAUTHORIZED_TYPE, $empty401Json['type']);
+        self::assertSame('Authentication required.', $empty401Json['detail']);
     }
 
     public function testResponderMapsAllDomainAndProtocolExceptions(): void
@@ -78,11 +95,16 @@ final class ApiResponderTest extends TestCase
         self::assertSame(422, $res422Config->getStatusCode());
 
         $res422ConfigValidation = $responder->fromThrowable(
-            ConfigValidationException::fromResult('site.settings', ValidationResult::invalid([new ValidationError('name', 'Required')])),
+            ConfigValidationException::fromResult('site.settings', ValidationResult::invalid([new ValidationError('name', 'Required', 'required')])),
             $request,
         );
         self::assertSame(422, $res422ConfigValidation->getStatusCode());
-        self::assertSame('Unprocessable Content', TestApiHarness::decodeJson($res422ConfigValidation)['title']);
+        $cfgValJson = TestApiHarness::decodeJson($res422ConfigValidation);
+        self::assertSame('Unprocessable Content', $cfgValJson['title']);
+        $cfgValErrors = TestApiHarness::arr($cfgValJson['errors']);
+        self::assertCount(1, $cfgValErrors);
+        self::assertSame('name', TestApiHarness::arr($cfgValErrors[0])['path']);
+        self::assertSame('required', TestApiHarness::arr($cfgValErrors[0])['keyword']);
 
         $res500 = $responder->fromThrowable(new RuntimeException('Boom'), $request);
         self::assertSame(500, $res500->getStatusCode());
@@ -141,32 +163,7 @@ final class ApiResponderTest extends TestCase
             new ProblemDetailsResponder($psr17, $psr17),
         );
 
-        $actor = new class implements ActorInterface {
-            public function id(): string
-            {
-                return 'act_1';
-            }
-
-            public function type(): ActorType
-            {
-                return ActorType::Human;
-            }
-
-            public function scopes(): array
-            {
-                return [];
-            }
-
-            public function onBehalfOf(): ?string
-            {
-                return null;
-            }
-
-            public function sessionId(): ?string
-            {
-                return null;
-            }
-        };
+        $actor = TestApiHarness::systemActor('act_1', ActorType::Human, []);
 
         $readReq = $psr17->createServerRequest('GET', '/api/v1/test')
             ->withAttribute(ApiResponder::ACTOR_ATTRIBUTE, $actor)
@@ -175,7 +172,10 @@ final class ApiResponderTest extends TestCase
         self::assertInstanceOf(ExecutionContext::class, $readCtx);
         self::assertFalse($readCtx->dryRun);
         self::assertNull($readCtx->idempotencyKey);
-        self::assertNotSame('', $readCtx->correlationId);
+        self::assertMatchesRegularExpression(
+            '/\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/',
+            $readCtx->correlationId,
+        );
 
         $writeReq = $psr17->createServerRequest('POST', '/api/v1/test')
             ->withAttribute(ApiResponder::ACTOR_ATTRIBUTE, $actor)
@@ -355,6 +355,11 @@ final class ApiResponderTest extends TestCase
             $request,
         );
         self::assertSame(422, $res422Transition->getStatusCode());
+        $transitionJson = TestApiHarness::decodeJson($res422Transition);
+        $transitionErrors = TestApiHarness::arr($transitionJson['errors']);
+        self::assertCount(1, $transitionErrors);
+        self::assertSame('state', TestApiHarness::arr($transitionErrors[0])['path']);
+        self::assertSame('transition', TestApiHarness::arr($transitionErrors[0])['keyword']);
 
         $res404NotFound = $responder->fromThrowable(EntityNotFoundException::forId('missing_1'), $request);
         self::assertSame(404, $res404NotFound->getStatusCode());
@@ -403,7 +408,11 @@ final class ApiResponderTest extends TestCase
         $customAgeRes = $responder->cacheableJsonApi($doc, $anonReq, 200, [], publicMaxAge: 0);
         self::assertSame('public, max-age=0', $customAgeRes->getHeaderLine('Cache-Control'));
 
-        // If-None-Match: exact, weak, comma-list, and wildcard -> 304 Not Modified with empty body
+        // Constructor boundary publicCacheMaxAge: 0 is valid
+        $zeroAgeResponder = new ApiResponder($psr17, $psr17, new ProblemDetailsResponder($psr17, $psr17), publicCacheMaxAge: 0);
+        self::assertSame('public, max-age=0', $zeroAgeResponder->cacheableJsonApi($doc, $anonReq)->getHeaderLine('Cache-Control'));
+
+        // If-None-Match: exact, weak, comma-list, and wildcard -> 304 Not Modified with empty body & no Content-Type
         foreach ([
             $etag,
             'W/' . $etag,
@@ -414,10 +423,11 @@ final class ApiResponderTest extends TestCase
                 $doc,
                 $anonReq->withHeader('If-None-Match', $inm),
                 200,
-                ['X-Custom' => 'kept-304', 'Content-Type' => 'text/plain'],
+                ['Content-Type' => 'text/plain', 'ETag' => '"ignored"', 'Cache-Control' => 'ignored', 'X-Custom' => 'kept-304'],
             );
             self::assertSame(304, $res304->getStatusCode(), sprintf('Expected 304 for If-None-Match: %s', $inm));
             self::assertSame('', (string) $res304->getBody());
+            self::assertSame('', $res304->getHeaderLine('Content-Type'));
             self::assertSame($etag, $res304->getHeaderLine('ETag'));
             self::assertSame('public, max-age=120', $res304->getHeaderLine('Cache-Control'));
             self::assertSame('Authorization, Accept', $res304->getHeaderLine('Vary'));

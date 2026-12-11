@@ -21,7 +21,6 @@ use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\OperationBus;
 use PhrameCms\Core\Operation\OperationRequest;
 use PhrameCms\Core\Security\ActorType;
-use PhrameCms\Core\Contract\ActorInterface;
 use PhrameCms\Database\DatabaseModule;
 use PhrameCms\Entity\EntityModule;
 use PhrameCms\Routing\Http\ProblemDetailsResponder;
@@ -159,34 +158,7 @@ final class OpenApiAndModuleTest extends TestCase
         self::assertInstanceOf(Psr17Factory::class, $psr17);
 
         // Seed article bundle initially without fields so empty `properties` object serialization is exercised
-        $systemActor = new class implements ActorInterface {
-            public function id(): string
-            {
-                return 'system';
-            }
-
-            public function type(): ActorType
-            {
-                return ActorType::Agent;
-            }
-
-            public function scopes(): array
-            {
-                return ['*'];
-            }
-
-            public function onBehalfOf(): ?string
-            {
-                return null;
-            }
-
-            public function sessionId(): ?string
-            {
-                return null;
-            }
-        };
-
-        $ctx = new ExecutionContext($systemActor, 'seed-openapi');
+        $ctx = new ExecutionContext(TestApiHarness::systemActor('system'), 'seed-openapi');
         $operationBus->execute(new OperationRequest('entity_type.create', ['id' => 'node', 'label' => 'Node'], $ctx));
         $operationBus->execute(new OperationRequest('bundle.create', ['entity_type' => 'node', 'id' => 'article', 'label' => 'Article'], $ctx));
 
@@ -283,35 +255,9 @@ final class OpenApiAndModuleTest extends TestCase
         self::assertSame('Bearer', $standaloneUnauth->getHeaderLine('WWW-Authenticate'));
 
         // Authenticated request with actor attribute succeeds on private OpenApiController
-        $actor = new class implements ActorInterface {
-            public function id(): string
-            {
-                return 'api_reader';
-            }
-
-            public function type(): ActorType
-            {
-                return ActorType::Human;
-            }
-
-            public function scopes(): array
-            {
-                return [];
-            }
-
-            public function onBehalfOf(): ?string
-            {
-                return null;
-            }
-
-            public function sessionId(): ?string
-            {
-                return null;
-            }
-        };
         $standaloneAuth = $standaloneHttp->handle(
             $psr17->createServerRequest('GET', '/api/v1/openapi.json')
-                ->withAttribute(ApiResponder::ACTOR_ATTRIBUTE, $actor),
+                ->withAttribute(ApiResponder::ACTOR_ATTRIBUTE, TestApiHarness::systemActor('api_reader', ActorType::Human, [])),
         );
         self::assertSame(200, $standaloneAuth->getStatusCode());
         self::assertSame('application/json', $standaloneAuth->getHeaderLine('Content-Type'));
