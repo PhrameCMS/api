@@ -9,11 +9,9 @@ use PhrameCms\Api\Contract\QueryParserInterface;
 use PhrameCms\Api\Contract\ResourceSerializerInterface;
 use PhrameCms\Api\Http\ContentController;
 use PhrameCms\Api\Http\Support\ApiResponder;
-use PhrameCms\Core\Contract\ActorInterface;
 use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\OperationRequest;
-use PhrameCms\Core\Security\ActorType;
 use PhrameCms\Entity\Contract\EntitySchemaRegistryInterface;
 use PhrameCms\Routing\HttpKernel;
 use PHPUnit\Framework\TestCase;
@@ -453,7 +451,7 @@ final class ContentControllerTest extends TestCase
         self::assertCount(3, $included);
         self::assertSame(['display_name' => 'Alice Writer'], TestApiHarness::arr($included[0])['attributes']);
 
-        // List deduplicates shared author across art_inc_1 & art_inc_2, skips dangling tag_temp
+        // List deduplicates shared author across art_inc_1 & art_inc_2, skips dangling tag_temp, AND attaches data[*].relationships
         $allowedList = $harness->request(
             'GET',
             '/api/v1/content/node/article?include=author,tags',
@@ -462,6 +460,17 @@ final class ContentControllerTest extends TestCase
         self::assertSame(200, $allowedList->getStatusCode());
         $listJson = TestApiHarness::decodeJson($allowedList);
         self::assertCount(3, TestApiHarness::arr($listJson['included']));
+        $listById = [];
+        foreach (TestApiHarness::arr($listJson['data']) as $rawItem) {
+            $item = TestApiHarness::arr($rawItem);
+            $listById[TestApiHarness::str($item['id'])] = $item;
+        }
+        $art1Rels = TestApiHarness::arr($listById['art_inc_1']['relationships']);
+        self::assertSame(['type' => 'profile--author', 'id' => 'auth_alice'], TestApiHarness::arr($art1Rels['author'])['data']);
+        self::assertCount(2, TestApiHarness::arr(TestApiHarness::arr($art1Rels['tags'])['data']));
+        $art2Rels = TestApiHarness::arr($listById['art_inc_2']['relationships']);
+        self::assertSame(['type' => 'profile--author', 'id' => 'auth_alice'], TestApiHarness::arr($art2Rels['author'])['data']);
+        self::assertArrayNotHasKey('tags', $art2Rels);
     }
 
     public function testValidationAuthorizationAndConflictErrorResponses(): void
@@ -586,34 +595,7 @@ final class ContentControllerTest extends TestCase
     {
         $harness = new TestApiHarness();
 
-        $systemActor = new class implements ActorInterface {
-            public function id(): string
-            {
-                return 'system_seed';
-            }
-
-            public function type(): ActorType
-            {
-                return ActorType::Agent;
-            }
-
-            public function scopes(): array
-            {
-                return ['*'];
-            }
-
-            public function onBehalfOf(): ?string
-            {
-                return null;
-            }
-
-            public function sessionId(): ?string
-            {
-                return null;
-            }
-        };
-
-        $ctx = new ExecutionContext($systemActor, 'seed-display-label');
+        $ctx = new ExecutionContext(TestApiHarness::systemActor(), 'seed-display-label');
         $ops = [
             ['entity_type.create', ['id' => 'profile', 'label' => 'Profile']],
             ['bundle.create', [
@@ -1093,7 +1075,17 @@ final class ContentControllerTest extends TestCase
         self::assertArrayNotHasKey('secret_note', TestApiHarness::arr(TestApiHarness::arr($liveUpdateDiff['before'])['fields']));
         self::assertArrayNotHasKey('secret_note', TestApiHarness::arr(TestApiHarness::arr($liveUpdateDiff['after'])['fields']));
 
-        // 3. Transition: meta.diff.before.fields & after.fields must redact secret_note
+        // 3. Transition (dry_run + live): meta.diff.before.fields & after.fields must redact secret_note
+        $dryTransitionRes = $harness->request('POST', '/api/v1/content/node/article/art_hidden_1/transitions?dry_run=true', $adminToken, [
+            'state' => 'published',
+        ]);
+        self::assertSame(200, $dryTransitionRes->getStatusCode());
+        $dryTransitionMeta = TestApiHarness::arr(TestApiHarness::decodeJson($dryTransitionRes)['meta']);
+        self::assertTrue($dryTransitionMeta['dryRun']);
+        $dryTransitionDiff = TestApiHarness::arr($dryTransitionMeta['diff']);
+        self::assertArrayNotHasKey('secret_note', TestApiHarness::arr(TestApiHarness::arr($dryTransitionDiff['before'])['fields']));
+        self::assertArrayNotHasKey('secret_note', TestApiHarness::arr(TestApiHarness::arr($dryTransitionDiff['after'])['fields']));
+
         $transitionRes = $harness->request('POST', '/api/v1/content/node/article/art_hidden_1/transitions', $adminToken, [
             'state' => 'published',
         ]);
@@ -1214,6 +1206,20 @@ final class ContentControllerTest extends TestCase
         self::assertArrayNotHasKey('included', $bodyIncludeJson);
         self::assertArrayNotHasKey('relationships', TestApiHarness::arr($bodyIncludeJson['data']));
 
+        // 1b. Short (<= 64 char) non-reference string field whose value matches an existing entity ID MUST also be ignored by resolveIncludeableFields()
+        self::assertSame(201, $harness->request('POST', '/api/v1/content/node/article', $adminToken, [
+            'id' => 'art_short_nonref',
+            'fields' => [
+                'title' => 'Short NonRef',
+                'slug' => 'tag_cap_1',
+            ],
+        ])->getStatusCode());
+        $shortNonRefRes = $harness->request('GET', '/api/v1/content/node/article/art_short_nonref?include=slug', $adminToken);
+        self::assertSame(200, $shortNonRefRes->getStatusCode());
+        $shortNonRefJson = TestApiHarness::decodeJson($shortNonRefRes);
+        self::assertArrayNotHasKey('included', $shortNonRefJson);
+        self::assertArrayNotHasKey('relationships', TestApiHarness::arr($shortNonRefJson['data']));
+
         // 2. Exceeding default QueryParser caps (>10 includes or >10 sort clauses) returns 422
         $tooManyIncludes = $harness->request(
             'GET',
@@ -1303,6 +1309,138 @@ final class ContentControllerTest extends TestCase
         self::assertSame($customId, TestApiHarness::arr($json['data'])['id']);
     }
 
+    public function testPatchRelationshipsLogMessagesValidationMismatchesAndSingleRevisionWrongBundle(): void
+    {
+        $harness = new TestApiHarness();
+        $this->seedContentSchema($harness);
+        $this->seedAlternativeScopeBundles($harness);
+        $adminToken = $harness->issueToken('admin_token', ['*']);
+
+        self::assertSame(201, $harness->request('POST', '/api/v1/content/profile/author', $adminToken, [
+            'id' => 'auth_1',
+            'fields' => ['display_name' => 'Author One'],
+        ])->getStatusCode());
+        self::assertSame(201, $harness->request('POST', '/api/v1/content/taxonomy/tag', $adminToken, [
+            'id' => 'tag_1',
+            'fields' => ['label' => 'Tag One'],
+        ])->getStatusCode());
+
+        // 1. Create with top-level log_message, then PATCH combining attributes + relationships with meta.log_message,
+        //    then PATCH clearing relationship with null + meta.logMessage -> verify all persisted log messages in /revisions
+        self::assertSame(201, $harness->request('POST', '/api/v1/content/node/article', $adminToken, [
+            'id' => 'art_rel_1',
+            'fields' => ['title' => 'Initial', 'slug' => 'initial'],
+            'log_message' => 'Initial create log',
+        ])->getStatusCode());
+
+        $patchCombined = $harness->request('PATCH', '/api/v1/content/node/article/art_rel_1', $adminToken, [
+            'data' => [
+                'type' => 'node--article',
+                'id' => 'art_rel_1',
+                'attributes' => ['title' => 'Updated Title'],
+                'relationships' => [
+                    'author' => ['data' => ['type' => 'profile--author', 'id' => 'auth_1']],
+                    'tags' => ['data' => [['type' => 'taxonomy--tag', 'id' => 'tag_1']]],
+                ],
+            ],
+            'meta' => ['log_message' => 'Combined patch log'],
+        ]);
+        self::assertSame(200, $patchCombined->getStatusCode());
+        $patchedAttrs = TestApiHarness::arr(TestApiHarness::arr(TestApiHarness::decodeJson($patchCombined)['data'])['attributes']);
+        self::assertSame('Updated Title', $patchedAttrs['title']);
+        self::assertSame('auth_1', $patchedAttrs['author']);
+        self::assertSame(['tag_1'], $patchedAttrs['tags']);
+
+        $patchNullRel = $harness->request('PATCH', '/api/v1/content/node/article/art_rel_1', $adminToken, [
+            'data' => [
+                'type' => 'node--article',
+                'id' => 'art_rel_1',
+                'relationships' => [
+                    'author' => ['data' => null],
+                ],
+            ],
+            'meta' => ['logMessage' => 'CamelCase log message'],
+        ]);
+        self::assertSame(200, $patchNullRel->getStatusCode());
+        self::assertArrayNotHasKey('author', TestApiHarness::arr(TestApiHarness::arr(TestApiHarness::decodeJson($patchNullRel)['data'])['attributes']));
+
+        $revisionsRes = $harness->request('GET', '/api/v1/content/node/article/art_rel_1/revisions', $adminToken);
+        self::assertSame(200, $revisionsRes->getStatusCode());
+        $logMessages = array_map(
+            static fn(mixed $rev): mixed => TestApiHarness::arr(TestApiHarness::arr($rev)['attributes'])['logMessage'] ?? null,
+            TestApiHarness::arr(TestApiHarness::decodeJson($revisionsRes)['data']),
+        );
+        self::assertSame(['CamelCase log message', 'Combined patch log', 'Initial create log'], $logMessages);
+
+        // 2. Single-revision entity accessed via wrong bundle on /revisions -> 404 (kills $index === 0 mutation)
+        self::assertSame(201, $harness->request('POST', '/api/v1/content/node/page', $adminToken, [
+            'id' => 'page_single_rev',
+            'fields' => ['title' => 'Single Revision Page'],
+        ])->getStatusCode());
+        self::assertSame(404, $harness->request('GET', '/api/v1/content/node/article/page_single_rev/revisions', $adminToken)->getStatusCode());
+
+        // 3. PATCH mismatched data.type, transition mismatched data.type & data.id, and malformed data.relationships -> 422
+        $validationCases = [
+            'PATCH mismatched data.type' => [
+                'PATCH',
+                '/api/v1/content/node/article/art_rel_1',
+                ['data' => ['type' => 'node--page', 'attributes' => ['title' => 'Bad']]],
+                'data.type',
+                'const',
+            ],
+            'Transition mismatched data.type' => [
+                'POST',
+                '/api/v1/content/node/article/art_rel_1/transitions',
+                ['data' => ['type' => 'node--page', 'attributes' => ['state' => 'published']]],
+                'data.type',
+                'const',
+            ],
+            'Transition mismatched data.id' => [
+                'POST',
+                '/api/v1/content/node/article/art_rel_1/transitions',
+                ['data' => ['type' => 'node--article', 'id' => 'other_id', 'attributes' => ['state' => 'published']]],
+                'data.id',
+                'const',
+            ],
+            'Relationship missing data member' => [
+                'PATCH',
+                '/api/v1/content/node/article/art_rel_1',
+                ['data' => ['relationships' => ['author' => ['links' => []]]]],
+                'data.relationships.author',
+                'required',
+            ],
+            'Relationship to-one blank id' => [
+                'PATCH',
+                '/api/v1/content/node/article/art_rel_1',
+                ['data' => ['relationships' => ['author' => ['data' => ['type' => 'profile--author', 'id' => '   ']]]]],
+                'data.relationships.author.data.id',
+                'type',
+            ],
+            'Relationship to-many malformed item' => [
+                'PATCH',
+                '/api/v1/content/node/article/art_rel_1',
+                ['data' => ['relationships' => ['tags' => ['data' => [['type' => 'taxonomy--tag', 'id' => '']]]]]],
+                'data.relationships.tags.data.0.id',
+                'type',
+            ],
+            'Relationship scalar data' => [
+                'PATCH',
+                '/api/v1/content/node/article/art_rel_1',
+                ['data' => ['relationships' => ['author' => ['data' => 'auth_1']]]],
+                'data.relationships.author.data',
+                'type',
+            ],
+        ];
+
+        foreach ($validationCases as $label => [$method, $uri, $payload, $expectedPath, $expectedKeyword]) {
+            $res = $harness->request($method, $uri, $adminToken, $payload);
+            self::assertSame(422, $res->getStatusCode(), $label);
+            $errors = TestApiHarness::arr(TestApiHarness::decodeJson($res)['errors']);
+            self::assertSame($expectedPath, TestApiHarness::arr($errors[0])['path'], $label);
+            self::assertSame($expectedKeyword, TestApiHarness::arr($errors[0])['keyword'], $label);
+        }
+    }
+
     private function assertScopedNotFoundResponse(ResponseInterface $response, string $forbiddenLeakNeedle): void
     {
         self::assertSame(404, $response->getStatusCode());
@@ -1335,66 +1473,12 @@ final class ContentControllerTest extends TestCase
 
     private function adminContext(string $correlationId): ExecutionContext
     {
-        $systemActor = new class implements ActorInterface {
-            public function id(): string
-            {
-                return 'system_seed';
-            }
-
-            public function type(): ActorType
-            {
-                return ActorType::Agent;
-            }
-
-            public function scopes(): array
-            {
-                return ['*'];
-            }
-
-            public function onBehalfOf(): ?string
-            {
-                return null;
-            }
-
-            public function sessionId(): ?string
-            {
-                return null;
-            }
-        };
-
-        return new ExecutionContext($systemActor, $correlationId);
+        return new ExecutionContext(TestApiHarness::systemActor(), $correlationId);
     }
 
     private function seedContentSchema(TestApiHarness $harness): void
     {
-        $systemActor = new class implements ActorInterface {
-            public function id(): string
-            {
-                return 'system_seed';
-            }
-
-            public function type(): ActorType
-            {
-                return ActorType::Agent;
-            }
-
-            public function scopes(): array
-            {
-                return ['*'];
-            }
-
-            public function onBehalfOf(): ?string
-            {
-                return null;
-            }
-
-            public function sessionId(): ?string
-            {
-                return null;
-            }
-        };
-
-        $ctx = new ExecutionContext($systemActor, 'seed-corr');
+        $ctx = new ExecutionContext(TestApiHarness::systemActor(), 'seed-corr');
         $ops = [
             ['entity_type.create', ['id' => 'node', 'label' => 'Node']],
             ['bundle.create', ['entity_type' => 'node', 'id' => 'article', 'label' => 'Article', 'default_state' => 'draft']],

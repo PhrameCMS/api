@@ -7,9 +7,11 @@ namespace PhrameCms\Api\Tests\Http;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use PhrameCms\Api\ApiModule;
 use PhrameCms\Config\ConfigModule;
+use PhrameCms\Core\Contract\ActorInterface;
 use PhrameCms\Core\Kernel;
 use PhrameCms\Core\Operation\OperationBus;
 use PhrameCms\Core\Operation\OperationRegistry;
+use PhrameCms\Core\Security\ActorType;
 use PhrameCms\Database\DatabaseModule;
 use PhrameCms\Entity\EntityModule;
 use PhrameCms\Routing\HttpKernel;
@@ -141,5 +143,50 @@ final readonly class TestApiHarness
         assert(is_string($value));
 
         return $value;
+    }
+
+    /**
+     * @param list<string> $scopes
+     */
+    public static function systemActor(
+        string $id = 'system_seed',
+        ActorType $type = ActorType::Agent,
+        array $scopes = ['*'],
+    ): ActorInterface {
+        return new readonly class ($id, $type, $scopes) implements ActorInterface {
+            /**
+             * @param list<string> $scopes
+             */
+            public function __construct(
+                private string $id,
+                private ActorType $type,
+                private array $scopes,
+            ) {}
+
+            public function id(): string
+            {
+                return $this->id;
+            }
+
+            public function type(): ActorType
+            {
+                return $this->type;
+            }
+
+            public function scopes(): array
+            {
+                return $this->scopes;
+            }
+
+            public function onBehalfOf(): ?string
+            {
+                return null;
+            }
+
+            public function sessionId(): ?string
+            {
+                return null;
+            }
+        };
     }
 }

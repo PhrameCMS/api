@@ -4,10 +4,8 @@ declare(strict_types=1);
 
 namespace PhrameCms\Api\Tests\Http;
 
-use PhrameCms\Core\Contract\ActorInterface;
 use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\OperationRequest;
-use PhrameCms\Core\Security\ActorType;
 use PHPUnit\Framework\TestCase;
 
 final class SchemaControllerTest extends TestCase
@@ -16,34 +14,7 @@ final class SchemaControllerTest extends TestCase
     {
         $harness = new TestApiHarness();
 
-        $systemActor = new class implements ActorInterface {
-            public function id(): string
-            {
-                return 'system_seed';
-            }
-
-            public function type(): ActorType
-            {
-                return ActorType::Agent;
-            }
-
-            public function scopes(): array
-            {
-                return ['*'];
-            }
-
-            public function onBehalfOf(): ?string
-            {
-                return null;
-            }
-
-            public function sessionId(): ?string
-            {
-                return null;
-            }
-        };
-
-        $ctx = new ExecutionContext($systemActor, 'seed-schema');
+        $ctx = new ExecutionContext(TestApiHarness::systemActor(), 'seed-schema');
         $harness->operationBus->execute(new OperationRequest('entity_type.create', ['id' => 'node', 'label' => 'Node'], $ctx));
         $harness->operationBus->execute(new OperationRequest('bundle.create', [
             'entity_type' => 'node',
