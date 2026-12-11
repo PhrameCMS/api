@@ -10,7 +10,7 @@
 - Never bypass RBAC, validation, or audit logging by touching database tables directly
 
 ## Dependencies
-- `phramecms/core`, `phramecms/routing`, `phramecms/entity`, `phramecms/config` (optional `phramecms/user`) (`^0.1` via Packagist)
+- `phramecms/core`, `phramecms/routing`, `phramecms/entity`, `phramecms/config` (optional `phramecms/user`) (`^0.2` via Packagist)
 
 ## Coding Standards
 - PHP `^8.5`, `declare(strict_types=1);` in every PHP file.
