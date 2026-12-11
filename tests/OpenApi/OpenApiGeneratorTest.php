@@ -758,7 +758,7 @@ final class OpenApiGeneratorTest extends TestCase
         self::assertSame([
             'get' => [
                 'operationId' => 'config.diff',
-                'summary' => 'Diff active configuration against sync storage, snapshot, or directory',
+                'summary' => 'Diff active configuration against sync storage or snapshot',
                 'tags' => ['Config'],
                 'parameters' => [
                     [
@@ -773,13 +773,6 @@ final class OpenApiGeneratorTest extends TestCase
                         'in' => 'query',
                         'required' => false,
                         'description' => 'Snapshot ID to diff against',
-                        'schema' => ['type' => 'string'],
-                    ],
-                    [
-                        'name' => 'directory',
-                        'in' => 'query',
-                        'required' => false,
-                        'description' => 'Filesystem directory to diff against',
                         'schema' => ['type' => 'string'],
                     ],
                 ],

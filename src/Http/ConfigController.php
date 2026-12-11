@@ -225,21 +225,35 @@ final readonly class ConfigController
     {
         try {
             $context = $this->responder->createExecutionContext($request, mutating: false);
-            $queryParams = $request->getQueryParams();
+            $queryParams = $this->responder->queryParams($request);
+            $allowedParams = ['prefix', 'snapshot_id'];
+            $errors = [];
             $input = [];
 
-            foreach (['prefix', 'snapshot_id', 'directory'] as $param) {
-                if (array_key_exists($param, $queryParams)) {
-                    if (!is_string($queryParams[$param])) {
-                        throw ValidationException::fromResult(
-                            ValidationResult::invalid([
-                                new ValidationError($param, sprintf('Query parameter "%s" must be a string.', $param), 'type'),
-                            ]),
-                        );
-                    }
-
-                    $input[$param] = $queryParams[$param];
+            foreach ($queryParams as $param => $value) {
+                if (!in_array($param, $allowedParams, true)) {
+                    $errors[] = new ValidationError(
+                        path: $param,
+                        message: sprintf('Unknown query parameter "%s". Allowed parameters: prefix, snapshot_id.', $param),
+                        keyword: 'additionalProperties',
+                    );
+                    continue;
                 }
+
+                if (!is_string($value)) {
+                    $errors[] = new ValidationError(
+                        path: $param,
+                        message: sprintf('Query parameter "%s" must be a string.', $param),
+                        keyword: 'type',
+                    );
+                    continue;
+                }
+
+                $input[$param] = $value;
+            }
+
+            if ($errors !== []) {
+                throw ValidationException::fromResult(ValidationResult::invalid($errors));
             }
 
             $result = $this->operationBus->execute(new OperationRequest(
@@ -284,7 +298,6 @@ final readonly class ConfigController
 
             $dataMap = $this->normalizeAssoc($rawData);
             $isJsonApiResource = array_key_exists('attributes', $dataMap)
-                && is_array($dataMap['attributes'])
                 && (($dataMap['type'] ?? null) === 'config'
                     || array_diff(array_keys($dataMap), ['type', 'id', 'attributes']) === []);
 
@@ -388,7 +401,7 @@ final readonly class ConfigController
             return null;
         }
 
-        $body = $this->responder->decodeJsonBody($request);
+        $body = $this->responder->decodeJsonString($rawBody);
 
         return $this->extractReason($body);
     }

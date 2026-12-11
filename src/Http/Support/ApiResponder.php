@@ -261,7 +261,16 @@ final readonly class ApiResponder
      */
     public function decodeJsonBody(ServerRequestInterface $request): array
     {
-        $raw = (string) $request->getBody();
+        return $this->decodeJsonString((string) $request->getBody());
+    }
+
+    /**
+     * @return array<string, mixed>
+     *
+     * @throws ValidationException
+     */
+    public function decodeJsonString(string $raw): array
+    {
         if (trim($raw) === '') {
             throw ValidationException::fromResult(
                 ValidationResult::invalid([

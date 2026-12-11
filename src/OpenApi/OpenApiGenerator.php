@@ -689,12 +689,11 @@ final readonly class OpenApiGenerator implements OpenApiGeneratorInterface
             '/api/v1/config/diff' => [
                 'get' => [
                     'operationId' => 'config.diff',
-                    'summary' => 'Diff active configuration against sync storage, snapshot, or directory',
+                    'summary' => 'Diff active configuration against sync storage or snapshot',
                     'tags' => ['Config'],
                     'parameters' => [
                         $this->queryParam('prefix', ['type' => 'string'], 'Configuration name prefix'),
                         $this->queryParam('snapshot_id', ['type' => 'string'], 'Snapshot ID to diff against'),
-                        $this->queryParam('directory', ['type' => 'string'], 'Filesystem directory to diff against'),
                     ],
                     'responses' => [
                         '200' => $this->jsonApiResponse('Configuration diff', 'JsonApiDocument'),
