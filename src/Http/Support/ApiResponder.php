@@ -405,7 +405,7 @@ final readonly class ApiResponder
                 return $this->problemDetailsResponder->respond($exception, $request);
             }
 
-            if (str_contains($exception->getMessage(), 'already exists')) {
+            if (preg_match('/\AEntity ".*" already exists\.\z/', $exception->getMessage()) === 1) {
                 return $this->problemDetailsResponder->respond(
                     new HttpException(409, $exception->getMessage(), previous: $exception),
                     $request,

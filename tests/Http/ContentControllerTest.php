@@ -1235,6 +1235,20 @@ final class ContentControllerTest extends TestCase
         );
         self::assertSame(422, $tooManySorts->getStatusCode());
 
+        $tooManyFilterParts = [];
+        for ($i = 1; $i <= 21; $i++) {
+            $tooManyFilterParts[] = sprintf('filter[f%d]=%d', $i, $i);
+        }
+        $tooManyFilters = $harness->request(
+            'GET',
+            '/api/v1/content/node/article?' . implode('&', $tooManyFilterParts),
+            $adminToken,
+        );
+        self::assertSame(422, $tooManyFilters->getStatusCode());
+        $tooManyFilterErrors = TestApiHarness::arr(TestApiHarness::decodeJson($tooManyFilters)['errors']);
+        self::assertSame('filter', TestApiHarness::arr($tooManyFilterErrors[0])['path']);
+        self::assertSame('maxProperties', TestApiHarness::arr($tooManyFilterErrors[0])['keyword']);
+
         // 3. ContentController $maxResolvedIncludes cap bounds total sideloaded entities per request
         $container = $harness->kernel->container();
         $queryParser = $container->get(QueryParserInterface::class);
@@ -1451,6 +1465,44 @@ final class ContentControllerTest extends TestCase
         self::assertSame(404, $json['status']);
         $detail = TestApiHarness::str($json['detail']);
         self::assertStringNotContainsString($forbiddenLeakNeedle, $detail);
+    }
+
+    public function testFilterErrorContainingAlreadyExistsReturns422WhileDuplicateEntityCreateReturns409(): void
+    {
+        $harness = new TestApiHarness();
+        $this->seedContentSchema($harness);
+        $adminToken = $harness->issueToken('content_admin', ['*']);
+
+        // Seed an entity first so filter evaluation runs against stored rows and duplicate-ID creation can be verified
+        $payload = [
+            'data' => [
+                'type' => 'node--article',
+                'id' => 'art_duplicate_id',
+                'attributes' => [
+                    'title' => 'First',
+                    'slug' => 'first',
+                ],
+            ],
+        ];
+        self::assertSame(201, $harness->request('POST', '/api/v1/content/node/article', $adminToken, $payload)->getStatusCode());
+
+        // Filter operator containing "already exists" must return 422 Problem Details, not 409
+        $badFilterOp = $harness->request(
+            'GET',
+            '/api/v1/content/node/article?filter[title][already%20exists]=1',
+            $adminToken,
+        );
+        self::assertSame(422, $badFilterOp->getStatusCode());
+        self::assertSame('application/problem+json', $badFilterOp->getHeaderLine('Content-Type'));
+        $badFilterJson = TestApiHarness::decodeJson($badFilterOp);
+        self::assertSame('Unprocessable Content', $badFilterJson['title']);
+        self::assertStringContainsString('already exists', TestApiHarness::str($badFilterJson['detail']));
+
+        // Duplicate-ID entity creation must still return 409 Conflict
+        $duplicateRes = $harness->request('POST', '/api/v1/content/node/article', $adminToken, $payload);
+        self::assertSame(409, $duplicateRes->getStatusCode());
+        self::assertSame('application/problem+json', $duplicateRes->getHeaderLine('Content-Type'));
+        self::assertSame('Conflict', TestApiHarness::decodeJson($duplicateRes)['title']);
     }
 
     private function seedAlternativeScopeBundles(TestApiHarness $harness): void

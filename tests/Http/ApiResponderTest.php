@@ -324,6 +324,19 @@ final class ApiResponderTest extends TestCase
         self::assertSame(409, $res409AlreadyExists->getStatusCode());
         self::assertSame('Conflict', TestApiHarness::decodeJson($res409AlreadyExists)['title']);
 
+        // Non-anchored or filter-operator messages containing "already exists" MUST remain 422
+        foreach ([
+            'Unsupported filter operator "already exists" on field "title".',
+            'Prefix Entity "dup_1" already exists.',
+            'Entity "dup_1" already exists. Suffix',
+            "Entity \"dup_1\" already exists.\n",
+        ] as $nonDuplicateMessage) {
+            $res422NonDuplicate = $responder->fromThrowable(new EntityException($nonDuplicateMessage), $request);
+            self::assertSame(422, $res422NonDuplicate->getStatusCode(), $nonDuplicateMessage);
+            $nonDuplicateJson = TestApiHarness::decodeJson($res422NonDuplicate);
+            self::assertSame('Unprocessable Content', $nonDuplicateJson['title'], $nonDuplicateMessage);
+        }
+
         $res409Schema = $responder->fromThrowable(new SchemaConflictException('Schema conflict.'), $request);
         self::assertSame(409, $res409Schema->getStatusCode());
         self::assertSame('Conflict', TestApiHarness::decodeJson($res409Schema)['title']);
