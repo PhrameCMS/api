@@ -875,27 +875,44 @@ final class ContentControllerTest extends TestCase
             self::assertSame('application/problem+json', $deniedGet->getHeaderLine('Content-Type'));
         }
 
-        // Confirm mismatched URLs return 404 (not 403 or 200) for write-only actors without leaking existence
+        // Mismatched URLs for a bundle the actor holds NO write permission on are denied (403) before any record
+        // lookup (phramecms/entity pre-checks bundle permissions), so the response never depends on existence.
+        foreach ([
+            ['PATCH', '/api/v1/content/node/page/' . $targetId, $updateOnlyToken, ['fields' => ['title' => 'Should Not Update']]],
+            ['PATCH', '/api/v1/content/media/article/' . $targetId . '?dry_run=true', $updateOnlyToken, ['fields' => ['title' => 'Should Not Update']]],
+            ['POST', '/api/v1/content/node/page/' . $targetId . '/transitions', $publishOnlyToken, ['state' => 'published']],
+            ['DELETE', '/api/v1/content/media/article/' . $targetId, $deleteOnlyToken, null],
+        ] as [$method, $uri, $token, $payload]) {
+            self::assertSame(403, $harness->request($method, $uri, $token, $payload)->getStatusCode(), $method . ' ' . $uri);
+        }
+
+        // When the actor DOES hold write permission on the URL's bundle but the record belongs to another bundle,
+        // the response is 404 (indistinguishable from a missing record) and never leaks the real bundle.
+        $pageUpdateToken = $harness->issueToken('page_update', ['entity.node.page.update']);
+        $mediaUpdateToken = $harness->issueToken('media_update', ['entity.media.article.update']);
+        $pagePublishToken = $harness->issueToken('page_publish', ['entity.node.page.publish']);
+        $mediaDeleteToken = $harness->issueToken('media_delete', ['entity.media.article.delete']);
+
         $this->assertScopedNotFoundResponse(
-            $harness->request('PATCH', '/api/v1/content/node/page/' . $targetId, $updateOnlyToken, [
+            $harness->request('PATCH', '/api/v1/content/node/page/' . $targetId, $pageUpdateToken, [
                 'fields' => ['title' => 'Should Not Update'],
             ]),
             'article',
         );
         $this->assertScopedNotFoundResponse(
-            $harness->request('PATCH', '/api/v1/content/media/article/' . $targetId . '?dry_run=true', $updateOnlyToken, [
+            $harness->request('PATCH', '/api/v1/content/media/article/' . $targetId . '?dry_run=true', $mediaUpdateToken, [
                 'fields' => ['title' => 'Should Not Update'],
             ]),
             'node',
         );
         $this->assertScopedNotFoundResponse(
-            $harness->request('POST', '/api/v1/content/node/page/' . $targetId . '/transitions', $publishOnlyToken, [
+            $harness->request('POST', '/api/v1/content/node/page/' . $targetId . '/transitions', $pagePublishToken, [
                 'state' => 'published',
             ]),
             'article',
         );
         $this->assertScopedNotFoundResponse(
-            $harness->request('DELETE', '/api/v1/content/media/article/' . $targetId, $deleteOnlyToken),
+            $harness->request('DELETE', '/api/v1/content/media/article/' . $targetId, $mediaDeleteToken),
             'node',
         );
 
