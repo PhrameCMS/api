@@ -7,6 +7,7 @@ namespace PhrameCms\Api\Tests\Http;
 use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\OperationRequest;
 use PHPUnit\Framework\TestCase;
+use stdClass;
 
 final class SchemaControllerTest extends TestCase
 {
@@ -95,5 +96,93 @@ final class SchemaControllerTest extends TestCase
 
         $missingBundle = $harness->request('GET', '/api/v1/schema/entities/node/unknown_bundle', $schemaReaderToken);
         self::assertSame(404, $missingBundle->getStatusCode());
+    }
+
+    public function testEmptySchemaRegistryZeroBundleTypeAndZeroFieldBundleSerializeEmptyJsonObjects(): void
+    {
+        $harness = new TestApiHarness();
+        $schemaReaderToken = $harness->issueToken('schema_reader', ['schema.read']);
+        $ctx = new ExecutionContext(TestApiHarness::systemActor(), 'seed-empty-schema');
+
+        // 1. Empty registry -> meta.schemas serializes as JSON object `{}` (not `[]`)
+        $emptyRegistryRes = $harness->request('GET', '/api/v1/schema', $schemaReaderToken);
+        self::assertSame(200, $emptyRegistryRes->getStatusCode());
+        $emptyRegistryRaw = (string) $emptyRegistryRes->getBody();
+        self::assertStringContainsString('"schemas":{}', $emptyRegistryRaw);
+        $emptyRegistryObj = json_decode($emptyRegistryRaw, false, 512, JSON_THROW_ON_ERROR);
+        self::assertInstanceOf(stdClass::class, $emptyRegistryObj);
+        self::assertSame([], $emptyRegistryObj->data ?? null);
+        $emptyMeta = $emptyRegistryObj->meta ?? null;
+        self::assertInstanceOf(stdClass::class, $emptyMeta);
+        self::assertInstanceOf(stdClass::class, $emptyMeta->schemas ?? null);
+        self::assertSame([], get_object_vars($emptyMeta->schemas));
+
+        // 2. Entity type with zero bundles + entity type with zero-field bundle
+        $harness->operationBus->execute(new OperationRequest('entity_type.create', ['id' => 'empty_type', 'label' => 'Empty Type'], $ctx));
+        $harness->operationBus->execute(new OperationRequest('entity_type.create', ['id' => 'node', 'label' => 'Node'], $ctx));
+        $harness->operationBus->execute(new OperationRequest('bundle.create', [
+            'entity_type' => 'node',
+            'id' => 'blank',
+            'label' => 'Blank',
+        ], $ctx));
+
+        // GET /api/v1/schema -> node.blank.properties is `{}`
+        $indexRes = $harness->request('GET', '/api/v1/schema', $schemaReaderToken);
+        self::assertSame(200, $indexRes->getStatusCode());
+        $indexRaw = (string) $indexRes->getBody();
+        self::assertStringContainsString('"properties":{}', $indexRaw);
+        $indexObj = json_decode($indexRaw, false, 512, JSON_THROW_ON_ERROR);
+        self::assertInstanceOf(stdClass::class, $indexObj);
+        $indexData = $indexObj->data ?? null;
+        self::assertIsArray($indexData);
+        self::assertCount(1, $indexData);
+        self::assertInstanceOf(stdClass::class, $indexData[0]);
+        $indexItemAttrs = $indexData[0]->attributes ?? null;
+        self::assertInstanceOf(stdClass::class, $indexItemAttrs);
+        $indexItemSchema = $indexItemAttrs->schema ?? null;
+        self::assertInstanceOf(stdClass::class, $indexItemSchema);
+        self::assertInstanceOf(stdClass::class, $indexItemSchema->properties ?? null);
+        self::assertSame([], get_object_vars($indexItemSchema->properties));
+
+        $indexMeta = $indexObj->meta ?? null;
+        self::assertInstanceOf(stdClass::class, $indexMeta);
+        $indexMetaSchemas = $indexMeta->schemas ?? null;
+        self::assertInstanceOf(stdClass::class, $indexMetaSchemas);
+        $indexNodeMap = $indexMetaSchemas->node ?? null;
+        self::assertInstanceOf(stdClass::class, $indexNodeMap);
+        $indexBlankSchema = $indexNodeMap->blank ?? null;
+        self::assertInstanceOf(stdClass::class, $indexBlankSchema);
+        self::assertInstanceOf(stdClass::class, $indexBlankSchema->properties ?? null);
+        self::assertSame([], get_object_vars($indexBlankSchema->properties));
+
+        // GET /api/v1/schema/entities/empty_type -> meta.schemas.empty_type is `{}`
+        $emptyTypeRes = $harness->request('GET', '/api/v1/schema/entities/empty_type', $schemaReaderToken);
+        self::assertSame(200, $emptyTypeRes->getStatusCode());
+        $emptyTypeRaw = (string) $emptyTypeRes->getBody();
+        self::assertStringContainsString('"empty_type":{}', $emptyTypeRaw);
+        $emptyTypeObj = json_decode($emptyTypeRaw, false, 512, JSON_THROW_ON_ERROR);
+        self::assertInstanceOf(stdClass::class, $emptyTypeObj);
+        $emptyTypeMeta = $emptyTypeObj->meta ?? null;
+        self::assertInstanceOf(stdClass::class, $emptyTypeMeta);
+        $emptyTypeSchemas = $emptyTypeMeta->schemas ?? null;
+        self::assertInstanceOf(stdClass::class, $emptyTypeSchemas);
+        self::assertInstanceOf(stdClass::class, $emptyTypeSchemas->empty_type ?? null);
+        self::assertSame([], get_object_vars($emptyTypeSchemas->empty_type));
+
+        // GET /api/v1/schema/entities/node/blank -> data.attributes.schema.properties is `{}`
+        $showRes = $harness->request('GET', '/api/v1/schema/entities/node/blank', $schemaReaderToken);
+        self::assertSame(200, $showRes->getStatusCode());
+        $showRaw = (string) $showRes->getBody();
+        self::assertStringContainsString('"properties":{}', $showRaw);
+        $showObj = json_decode($showRaw, false, 512, JSON_THROW_ON_ERROR);
+        self::assertInstanceOf(stdClass::class, $showObj);
+        $showData = $showObj->data ?? null;
+        self::assertInstanceOf(stdClass::class, $showData);
+        $showAttrs = $showData->attributes ?? null;
+        self::assertInstanceOf(stdClass::class, $showAttrs);
+        $showSchema = $showAttrs->schema ?? null;
+        self::assertInstanceOf(stdClass::class, $showSchema);
+        self::assertInstanceOf(stdClass::class, $showSchema->properties ?? null);
+        self::assertSame([], get_object_vars($showSchema->properties));
     }
 }

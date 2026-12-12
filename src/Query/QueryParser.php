@@ -16,6 +16,7 @@ final readonly class QueryParser implements QueryParserInterface
     public const int DEFAULT_MAX_LIMIT = 100;
     public const int DEFAULT_MAX_SORT_CLAUSES = 10;
     public const int DEFAULT_MAX_INCLUDES = 10;
+    public const int DEFAULT_MAX_FILTER_CLAUSES = 20;
 
     /** @var list<string> */
     private const array ALLOWED_TOP_LEVEL_PARAMS = [
@@ -45,6 +46,7 @@ final readonly class QueryParser implements QueryParserInterface
         private int $maxLimit = self::DEFAULT_MAX_LIMIT,
         private int $maxSortClauses = self::DEFAULT_MAX_SORT_CLAUSES,
         private int $maxIncludes = self::DEFAULT_MAX_INCLUDES,
+        private int $maxFilterClauses = self::DEFAULT_MAX_FILTER_CLAUSES,
     ) {
         if ($defaultLimit < 1) {
             throw new InvalidArgumentException(sprintf('Default limit must be at least 1, got %d.', $defaultLimit));
@@ -64,6 +66,10 @@ final readonly class QueryParser implements QueryParserInterface
 
         if ($maxIncludes < 1) {
             throw new InvalidArgumentException(sprintf('Max includes must be at least 1, got %d.', $maxIncludes));
+        }
+
+        if ($maxFilterClauses < 1) {
+            throw new InvalidArgumentException(sprintf('Max filter clauses must be at least 1, got %d.', $maxFilterClauses));
         }
     }
 
@@ -137,6 +143,7 @@ final readonly class QueryParser implements QueryParserInterface
             return [];
         }
 
+        $clauseCount = 0;
         $filters = [];
         foreach ($rawFilter as $field => $value) {
             if (!is_string($field) || trim($field) === '') {
@@ -144,7 +151,18 @@ final readonly class QueryParser implements QueryParserInterface
                 continue;
             }
 
+            $clauseCount += is_array($value) && !array_is_list($value) ? count($value) : 1;
             $filters[$field] = $value;
+        }
+
+        if ($clauseCount > $this->maxFilterClauses) {
+            $errors[] = new ValidationError(
+                'filter',
+                sprintf('Query parameter "filter" supports at most %d filter clauses, got %d.', $this->maxFilterClauses, $clauseCount),
+                'maxProperties',
+            );
+
+            return [];
         }
 
         return $filters;

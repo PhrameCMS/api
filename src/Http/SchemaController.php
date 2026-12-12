@@ -11,6 +11,7 @@ use PhrameCms\Core\Operation\OperationBus;
 use PhrameCms\Core\Operation\OperationRequest;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
+use stdClass;
 use Throwable;
 
 final readonly class SchemaController
@@ -42,32 +43,40 @@ final readonly class SchemaController
                 : [];
 
             $resources = [];
+            $normalizedSchemas = [];
             foreach ($schemas as $type => $bundles) {
                 if (!is_string($type) || !is_array($bundles)) {
                     continue;
                 }
 
+                $normalizedBundles = [];
                 foreach ($bundles as $bundle => $schema) {
                     if (!is_string($bundle) || !is_array($schema)) {
                         continue;
                     }
 
+                    $normalizedSchema = $this->normalizeSchemaObjectMaps($schema);
+                    $normalizedBundles[$bundle] = $normalizedSchema;
                     $resources[] = new ResourceObject(
                         type: 'entity-schema',
                         id: sprintf('%s.%s', $type, $bundle),
                         attributes: [
                             'entityType' => $type,
                             'bundle' => $bundle,
-                            'schema' => $schema,
+                            'schema' => $normalizedSchema,
                         ],
                     );
                 }
+
+                $normalizedSchemas[$type] = $normalizedBundles === []
+                    ? new stdClass()
+                    : $normalizedBundles;
             }
 
             return $this->responder->jsonApi(
                 document: new JsonApiDocument(
                     data: $resources,
-                    meta: ['schemas' => $schemas],
+                    meta: ['schemas' => $normalizedSchemas === [] ? new stdClass() : $normalizedSchemas],
                     links: ['self' => $request->getUri()->getPath()],
                 ),
                 request: $request,
@@ -94,6 +103,11 @@ final readonly class SchemaController
                 context: $context,
             ));
 
+            $rawSchema = $result->data['schema'] ?? null;
+            $normalizedSchema = is_array($rawSchema)
+                ? $this->normalizeSchemaObjectMaps($rawSchema)
+                : $rawSchema;
+
             return $this->responder->jsonApi(
                 document: new JsonApiDocument(
                     data: new ResourceObject(
@@ -102,7 +116,7 @@ final readonly class SchemaController
                         attributes: [
                             'entityType' => $entityType,
                             'bundle' => $bundle,
-                            'schema' => $result->data['schema'] ?? null,
+                            'schema' => $normalizedSchema,
                         ],
                     ),
                     links: ['self' => $request->getUri()->getPath()],
@@ -113,5 +127,27 @@ final readonly class SchemaController
         } catch (Throwable $e) {
             return $this->responder->fromThrowable($e, $request);
         }
+    }
+
+    /**
+     * @param array<array-key, mixed> $data
+     *
+     * @return array<array-key, mixed>
+     */
+    private function normalizeSchemaObjectMaps(array $data): array
+    {
+        foreach ($data as $key => $value) {
+            if (!is_array($value)) {
+                continue;
+            }
+
+            if ($value === [] && $key === 'properties') {
+                $data[$key] = new stdClass();
+            } else {
+                $data[$key] = $this->normalizeSchemaObjectMaps($value);
+            }
+        }
+
+        return $data;
     }
 }

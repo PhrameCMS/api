@@ -202,9 +202,35 @@ final class ConfigControllerTest extends TestCase
         ]);
         self::assertSame(422, $mismatchId->getStatusCode());
 
-        // Non-string prefix query param -> 422
+        // Non-string prefix query param -> 422 with path/keyword assertions
         $badPrefix = $harness->request('GET', '/api/v1/config?prefix[]=bad', $readerToken);
         self::assertSame(422, $badPrefix->getStatusCode());
+        self::assertSame('application/problem+json', $badPrefix->getHeaderLine('Content-Type'));
+        $badPrefixErrors = TestApiHarness::arr(TestApiHarness::decodeJson($badPrefix)['errors']);
+        self::assertCount(1, $badPrefixErrors);
+        self::assertSame('prefix', TestApiHarness::arr($badPrefixErrors[0])['path']);
+        self::assertSame('type', TestApiHarness::arr($badPrefixErrors[0])['keyword']);
+        self::assertSame('Query parameter "prefix" must be a string.', TestApiHarness::arr($badPrefixErrors[0])['message']);
+
+        // Unrecognized query parameter on config list -> 422 Problem Details (additionalProperties)
+        $unknownListParam = $harness->request('GET', '/api/v1/config?unknown=1', $readerToken);
+        self::assertSame(422, $unknownListParam->getStatusCode());
+        self::assertSame('application/problem+json', $unknownListParam->getHeaderLine('Content-Type'));
+        $unknownListErrors = TestApiHarness::arr(TestApiHarness::decodeJson($unknownListParam)['errors']);
+        self::assertCount(1, $unknownListErrors);
+        self::assertSame('unknown', TestApiHarness::arr($unknownListErrors[0])['path']);
+        self::assertSame('additionalProperties', TestApiHarness::arr($unknownListErrors[0])['keyword']);
+        self::assertSame('Unknown query parameter "unknown". Allowed parameters: prefix.', TestApiHarness::arr($unknownListErrors[0])['message']);
+
+        // Combined unrecognized + non-string query params on config list collects all validation errors
+        $combinedBadList = $harness->request('GET', '/api/v1/config?unknown=1&prefix[]=bad', $readerToken);
+        self::assertSame(422, $combinedBadList->getStatusCode());
+        $combinedBadListErrors = TestApiHarness::arr(TestApiHarness::decodeJson($combinedBadList)['errors']);
+        self::assertCount(2, $combinedBadListErrors);
+        self::assertSame('unknown', TestApiHarness::arr($combinedBadListErrors[0])['path']);
+        self::assertSame('additionalProperties', TestApiHarness::arr($combinedBadListErrors[0])['keyword']);
+        self::assertSame('prefix', TestApiHarness::arr($combinedBadListErrors[1])['path']);
+        self::assertSame('type', TestApiHarness::arr($combinedBadListErrors[1])['keyword']);
 
         // Unrecognized query param on config DELETE -> 422 Problem Details (while ?reason=... remains valid)
         $badDeleteQuery = $harness->request('DELETE', '/api/v1/config/site.settings?foo=bar', $writerToken);

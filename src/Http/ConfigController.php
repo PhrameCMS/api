@@ -29,20 +29,7 @@ final readonly class ConfigController
     {
         try {
             $context = $this->responder->createExecutionContext($request, mutating: false);
-            $queryParams = $request->getQueryParams();
-            $input = [];
-
-            if (array_key_exists('prefix', $queryParams)) {
-                if (!is_string($queryParams['prefix'])) {
-                    throw ValidationException::fromResult(
-                        ValidationResult::invalid([
-                            new ValidationError('prefix', 'Query parameter "prefix" must be a string.', 'type'),
-                        ]),
-                    );
-                }
-
-                $input['prefix'] = $queryParams['prefix'];
-            }
+            $input = $this->parseStringQueryParams($request, ['prefix']);
 
             $result = $this->operationBus->execute(new OperationRequest(
                 operation: 'config.list',
@@ -225,36 +212,7 @@ final readonly class ConfigController
     {
         try {
             $context = $this->responder->createExecutionContext($request, mutating: false);
-            $queryParams = $this->responder->queryParams($request);
-            $allowedParams = ['prefix', 'snapshot_id'];
-            $errors = [];
-            $input = [];
-
-            foreach ($queryParams as $param => $value) {
-                if (!in_array($param, $allowedParams, true)) {
-                    $errors[] = new ValidationError(
-                        path: $param,
-                        message: sprintf('Unknown query parameter "%s". Allowed parameters: prefix, snapshot_id.', $param),
-                        keyword: 'additionalProperties',
-                    );
-                    continue;
-                }
-
-                if (!is_string($value)) {
-                    $errors[] = new ValidationError(
-                        path: $param,
-                        message: sprintf('Query parameter "%s" must be a string.', $param),
-                        keyword: 'type',
-                    );
-                    continue;
-                }
-
-                $input[$param] = $value;
-            }
-
-            if ($errors !== []) {
-                throw ValidationException::fromResult(ValidationResult::invalid($errors));
-            }
+            $input = $this->parseStringQueryParams($request, ['prefix', 'snapshot_id']);
 
             $result = $this->operationBus->execute(new OperationRequest(
                 operation: 'config.diff',
@@ -404,6 +362,50 @@ final readonly class ConfigController
         $body = $this->responder->decodeJsonString($rawBody);
 
         return $this->extractReason($body);
+    }
+
+    /**
+     * @param list<string> $allowedParams
+     *
+     * @return array<string, string>
+     */
+    private function parseStringQueryParams(ServerRequestInterface $request, array $allowedParams): array
+    {
+        $queryParams = $this->responder->queryParams($request);
+        $errors = [];
+        $input = [];
+
+        foreach ($queryParams as $param => $value) {
+            if (!in_array($param, $allowedParams, true)) {
+                $errors[] = new ValidationError(
+                    path: $param,
+                    message: sprintf(
+                        'Unknown query parameter "%s". Allowed parameters: %s.',
+                        $param,
+                        implode(', ', $allowedParams),
+                    ),
+                    keyword: 'additionalProperties',
+                );
+                continue;
+            }
+
+            if (!is_string($value)) {
+                $errors[] = new ValidationError(
+                    path: $param,
+                    message: sprintf('Query parameter "%s" must be a string.', $param),
+                    keyword: 'type',
+                );
+                continue;
+            }
+
+            $input[$param] = $value;
+        }
+
+        if ($errors !== []) {
+            throw ValidationException::fromResult(ValidationResult::invalid($errors));
+        }
+
+        return $input;
     }
 
     /**

@@ -363,11 +363,90 @@ final class QueryParserTest extends TestCase
         } catch (InvalidArgumentException $e) {
             self::assertStringContainsString('Max includes', $e->getMessage());
         }
+
+        try {
+            new QueryParser(maxFilterClauses: 0);
+            self::fail('Expected InvalidArgumentException for maxFilterClauses: 0.');
+        } catch (InvalidArgumentException $e) {
+            self::assertStringContainsString('Max filter clauses', $e->getMessage());
+        }
+    }
+
+    public function testEnforcesConfigurableFilterClauseCap(): void
+    {
+        $parser = new QueryParser(defaultLimit: 10, maxLimit: 50, maxSortClauses: 2, maxIncludes: 2, maxFilterClauses: 2);
+
+        // At boundary with 2 scalar filters -> succeeds
+        $twoScalars = $parser->parse([
+            'filter' => ['state' => 'published', 'slug' => 'hello'],
+        ]);
+        self::assertSame(['state' => 'published', 'slug' => 'hello'], $twoScalars->filters);
+
+        // At boundary with 1 field containing 2 operator clauses -> succeeds
+        $twoOperators = $parser->parse([
+            'filter' => ['created_at' => ['gte' => '2026-01-01', 'lte' => '2026-12-31']],
+        ]);
+        self::assertSame(['created_at' => ['gte' => '2026-01-01', 'lte' => '2026-12-31']], $twoOperators->filters);
+
+        // List value (`in`) counts as 1 clause -> 1 list + 1 scalar = 2 clauses -> succeeds
+        $listAndScalar = $parser->parse([
+            'filter' => ['tag' => ['php', 'cms', 'api'], 'state' => 'published'],
+        ]);
+        self::assertSame(['tag' => ['php', 'cms', 'api'], 'state' => 'published'], $listAndScalar->filters);
+
+        // Exceeding cap with top-level filter fields -> ValidationException with maxProperties
+        try {
+            $parser->parse([
+                'filter' => ['a' => '1', 'b' => '2', 'c' => '3'],
+            ]);
+            self::fail('Expected ValidationException when exceeding filter clause cap.');
+        } catch (ValidationException $e) {
+            $errors = $e->errors();
+            self::assertCount(1, $errors);
+            self::assertSame('filter', $errors[0]->path);
+            self::assertSame('maxProperties', $errors[0]->keyword);
+            self::assertSame('Query parameter "filter" supports at most 2 filter clauses, got 3.', $errors[0]->message);
+        }
+
+        // Exceeding cap via operator clauses -> ValidationException with maxProperties
+        try {
+            $parser->parse([
+                'filter' => [
+                    'state' => 'published',
+                    'created_at' => ['gte' => '2026-01-01', 'lte' => '2026-12-31'],
+                ],
+            ]);
+            self::fail('Expected ValidationException when operator clauses exceed filter cap.');
+        } catch (ValidationException $e) {
+            $errors = $e->errors();
+            self::assertCount(1, $errors);
+            self::assertSame('filter', $errors[0]->path);
+            self::assertSame('maxProperties', $errors[0]->keyword);
+            self::assertSame('Query parameter "filter" supports at most 2 filter clauses, got 3.', $errors[0]->message);
+        }
+
+        // Default constructor uses DEFAULT_MAX_FILTER_CLAUSES (20): 20 passes, 21 fails
+        $defaultParser = new QueryParser();
+        $twentyFilters = [];
+        for ($i = 1; $i <= QueryParser::DEFAULT_MAX_FILTER_CLAUSES; $i++) {
+            $twentyFilters['f' . $i] = (string) $i;
+        }
+        self::assertCount(20, $defaultParser->parse(['filter' => $twentyFilters])->filters);
+
+        $twentyOneFilters = $twentyFilters;
+        $twentyOneFilters['f21'] = '21';
+        try {
+            $defaultParser->parse(['filter' => $twentyOneFilters]);
+            self::fail('Expected ValidationException for 21 filter clauses with default cap.');
+        } catch (ValidationException $e) {
+            self::assertSame('filter', $e->errors()[0]->path);
+            self::assertSame('maxProperties', $e->errors()[0]->keyword);
+        }
     }
 
     public function testMinimumBoundaryConstructorAndWhitespaceAndMultiErrorEdgeCases(): void
     {
-        $minParser = new QueryParser(defaultLimit: 1, maxLimit: 1, maxSortClauses: 1, maxIncludes: 1);
+        $minParser = new QueryParser(defaultLimit: 1, maxLimit: 1, maxSortClauses: 1, maxIncludes: 1, maxFilterClauses: 1);
         $parsed = $minParser->parse([
             'sort' => '- title',
             'page' => ['limit' => ' 1 ', 'offset' => ' 0 '],
