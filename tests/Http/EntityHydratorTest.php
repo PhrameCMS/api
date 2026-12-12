@@ -139,4 +139,22 @@ final class EntityHydratorTest extends TestCase
         $this->expectExceptionMessage('Entity payload missing from operation result.');
         EntityHydrator::requireRecordArray(['entity' => 'not-an-array'], 'entity');
     }
+
+    public function testHydratePageRejectsNonIntegerTotalLimitAndOffsetIndividually(): void
+    {
+        foreach ([
+            'non-int total' => ['items' => [], 'total' => '0', 'limit' => 10, 'offset' => 0],
+            'non-int limit' => ['items' => [], 'total' => 0, 'limit' => '10', 'offset' => 0],
+            'non-int offset' => ['items' => [], 'total' => 0, 'limit' => 10, 'offset' => '0'],
+            'missing limit' => ['items' => [], 'total' => 0, 'offset' => 0],
+            'missing offset' => ['items' => [], 'total' => 0, 'limit' => 10],
+        ] as $label => $payload) {
+            try {
+                EntityHydrator::hydratePage($payload);
+                self::fail(sprintf('Expected RuntimeException for %s.', $label));
+            } catch (RuntimeException $e) {
+                self::assertSame('Serialized entity page pagination fields must be integers.', $e->getMessage(), $label);
+            }
+        }
+    }
 }
