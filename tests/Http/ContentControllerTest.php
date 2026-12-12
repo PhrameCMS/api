@@ -4,18 +4,38 @@ declare(strict_types=1);
 
 namespace PhrameCms\Api\Tests\Http;
 
+use DateTimeImmutable;
 use InvalidArgumentException;
 use PhrameCms\Api\Contract\QueryParserInterface;
 use PhrameCms\Api\Contract\ResourceSerializerInterface;
 use PhrameCms\Api\Http\ContentController;
 use PhrameCms\Api\Http\Support\ApiResponder;
+use PhrameCms\Api\Http\Support\IncludeResolver;
+use PhrameCms\Api\Query\ApiQuery;
+use PhrameCms\Api\Query\QueryParser;
+use PhrameCms\Api\Serializer\ResourceSerializer;
+use PhrameCms\Core\Audit\NullAuditLogger;
+use PhrameCms\Core\Contract\OperationInterface;
 use PhrameCms\Core\Contract\PolicyEnforcerInterface;
+use PhrameCms\Core\Exception\AuthorizationException;
+use PhrameCms\Core\Exception\ValidationException;
 use PhrameCms\Core\Operation\ExecutionContext;
+use PhrameCms\Core\Operation\OperationBus;
+use PhrameCms\Core\Operation\OperationMetadata;
+use PhrameCms\Core\Operation\OperationRegistry;
 use PhrameCms\Core\Operation\OperationRequest;
+use PhrameCms\Core\Operation\OperationResult;
+use PhrameCms\Core\Schema\JsonSchemaValidator;
+use PhrameCms\Core\Schema\ValidationError;
+use PhrameCms\Core\Schema\ValidationResult;
+use PhrameCms\Core\Security\AllowAllPolicyEnforcer;
 use PhrameCms\Entity\Contract\EntitySchemaRegistryInterface;
+use PhrameCms\Entity\Model\EntityRecord;
+use PhrameCms\Entity\Workflow\WorkflowState;
 use PhrameCms\Routing\HttpKernel;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
 
 final class ContentControllerTest extends TestCase
 {
@@ -1503,6 +1523,294 @@ final class ContentControllerTest extends TestCase
         self::assertSame(409, $duplicateRes->getStatusCode());
         self::assertSame('application/problem+json', $duplicateRes->getHeaderLine('Content-Type'));
         self::assertSame('Conflict', TestApiHarness::decodeJson($duplicateRes)['title']);
+    }
+
+    public function testGetAndRevisionsPreserveSameBundle403AndAnonymousNullPolicyEnforcer401(): void
+    {
+        $harness = new TestApiHarness();
+        $responder = $harness->kernel->container()->get(ApiResponder::class);
+        self::assertInstanceOf(ApiResponder::class, $responder);
+        $actor = TestApiHarness::systemActor('abac_actor');
+        $allowAll = new AllowAllPolicyEnforcer();
+
+        $makeDenyingBus = static function (string $opName, array $requiredPermissions): OperationBus {
+            /** @var list<string> $requiredPermissions */
+            $op = new readonly class ($opName, $requiredPermissions) implements OperationInterface {
+                /**
+                 * @param list<string> $requiredPermissions
+                 */
+                public function __construct(
+                    private string $opName,
+                    private array $requiredPermissions,
+                ) {}
+
+                public function metadata(): OperationMetadata
+                {
+                    return new OperationMetadata(
+                        name: $this->opName,
+                        description: 'Stub denying operation',
+                        inputSchema: ['type' => 'object'],
+                        outputSchema: ['type' => 'object'],
+                        requiredPermissions: [],
+                        mutatesState: false,
+                        supportsDryRun: false,
+                    );
+                }
+
+                public function execute(array $input, ExecutionContext $context): OperationResult
+                {
+                    throw new AuthorizationException(
+                        message: 'Denied by ABAC policy.',
+                        operation: $this->opName,
+                        requiredPermissions: $this->requiredPermissions,
+                    );
+                }
+            };
+
+            $registry = new OperationRegistry();
+            $registry->register($op);
+
+            return new OperationBus(
+                registry: $registry,
+                policyEnforcer: new AllowAllPolicyEnforcer(),
+                schemaValidator: new JsonSchemaValidator(),
+                auditLogger: new NullAuditLogger(),
+            );
+        };
+
+        $makeRequest = static function (bool $anonymous) use ($harness, $actor): ServerRequestInterface {
+            $req = $harness->psr17
+                ->createServerRequest('GET', '/api/v1/content/node/article/ent_1')
+                ->withAttribute(HttpKernel::ROUTE_PARAMS_ATTRIBUTE, [
+                    'entity_type' => 'node',
+                    'bundle' => 'article',
+                    'id' => 'ent_1',
+                ])
+                ->withAttribute(ApiResponder::ACTOR_ATTRIBUTE, $actor);
+
+            return $anonymous ? $req->withAttribute(ApiResponder::ANONYMOUS_ATTRIBUTE, true) : $req;
+        };
+
+        // 1. Same-bundle ABAC denial (read, read_published, or empty requiredPermissions) with policyEnforcer !== null MUST preserve 403
+        foreach ([
+            'same-bundle read' => ['entity.node.article.read'],
+            'same-bundle read_published' => ['entity.node.article.read_published'],
+            'empty required permissions' => [],
+        ] as $label => $perms) {
+            $getController = new ContentController(
+                operationBus: $makeDenyingBus('entity.get', $perms),
+                queryParser: new QueryParser(),
+                serializer: new ResourceSerializer(),
+                responder: $responder,
+                policyEnforcer: $allowAll,
+            );
+            $getRes = $getController->get($makeRequest(anonymous: false));
+            self::assertSame(403, $getRes->getStatusCode(), 'get() ' . $label);
+
+            $revController = new ContentController(
+                operationBus: $makeDenyingBus('entity.revisions', $perms),
+                queryParser: new QueryParser(),
+                serializer: new ResourceSerializer(),
+                responder: $responder,
+                policyEnforcer: $allowAll,
+            );
+            $revRes = $revController->revisions($makeRequest(anonymous: false));
+            self::assertSame(403, $revRes->getStatusCode(), 'revisions() ' . $label);
+        }
+
+        // 2. Cross-bundle denial with policyEnforcer: null preserves 403 for authenticated callers (never masks as 404 without enforcer)
+        $nullPolicyGet = new ContentController(
+            operationBus: $makeDenyingBus('entity.get', ['entity.media.article.read']),
+            queryParser: new QueryParser(),
+            serializer: new ResourceSerializer(),
+            responder: $responder,
+            policyEnforcer: null,
+        );
+        self::assertSame(403, $nullPolicyGet->get($makeRequest(anonymous: false))->getStatusCode());
+
+        $nullPolicyRev = new ContentController(
+            operationBus: $makeDenyingBus('entity.revisions', ['entity.media.article.read']),
+            queryParser: new QueryParser(),
+            serializer: new ResourceSerializer(),
+            responder: $responder,
+            policyEnforcer: null,
+        );
+        self::assertSame(403, $nullPolicyRev->revisions($makeRequest(anonymous: false))->getStatusCode());
+
+        // 3. Anonymous denial with policyEnforcer: null returns 401 with WWW-Authenticate: Bearer
+        $anonNullPolicyRes = $nullPolicyGet->get($makeRequest(anonymous: true));
+        self::assertSame(401, $anonNullPolicyRes->getStatusCode());
+        self::assertSame('Bearer', $anonNullPolicyRes->getHeaderLine('WWW-Authenticate'));
+
+        // 4. Cross-bundle denial with policyEnforcer !== null masks as 404 for both get() and revisions()
+        $crossBundleGet = new ContentController(
+            operationBus: $makeDenyingBus('entity.get', ['entity.media.article.read']),
+            queryParser: new QueryParser(),
+            serializer: new ResourceSerializer(),
+            responder: $responder,
+            policyEnforcer: $allowAll,
+        );
+        self::assertSame(404, $crossBundleGet->get($makeRequest(anonymous: false))->getStatusCode());
+        self::assertSame(404, $crossBundleGet->get($makeRequest(anonymous: true))->getStatusCode());
+
+        $crossBundleRev = new ContentController(
+            operationBus: $makeDenyingBus('entity.revisions', ['entity.media.article.read']),
+            queryParser: new QueryParser(),
+            serializer: new ResourceSerializer(),
+            responder: $responder,
+            policyEnforcer: $allowAll,
+        );
+        self::assertSame(404, $crossBundleRev->revisions($makeRequest(anonymous: false))->getStatusCode());
+    }
+
+    public function testMaxResolvedIncludesBoundaryOneAndIncludeResolver64CharIdAndValidationException(): void
+    {
+        $harness = new TestApiHarness();
+        $this->seedContentSchema($harness);
+        $container = $harness->kernel->container();
+        $queryParser = $container->get(QueryParserInterface::class);
+        $serializer = $container->get(ResourceSerializerInterface::class);
+        $responder = $container->get(ApiResponder::class);
+        $schemaRegistry = $container->get(EntitySchemaRegistryInterface::class);
+        $policyEnforcer = $container->get(PolicyEnforcerInterface::class);
+        assert($queryParser instanceof QueryParserInterface);
+        assert($serializer instanceof ResourceSerializerInterface);
+        assert($responder instanceof ApiResponder);
+        assert($schemaRegistry instanceof EntitySchemaRegistryInterface);
+        assert($policyEnforcer instanceof PolicyEnforcerInterface);
+
+        // 1. ContentController accepts $maxResolvedIncludes = 1 boundary and resolves at most 1 include
+        $exact64Id = str_repeat('a', 64);
+        $ctx = $this->adminContext('seed-boundary-includes');
+        $harness->operationBus->execute(new OperationRequest('entity.create', [
+            'entity_type' => 'profile',
+            'bundle' => 'author',
+            'id' => $exact64Id,
+            'state' => 'published',
+            'fields' => ['display_name' => 'Author 64'],
+        ], $ctx));
+        $harness->operationBus->execute(new OperationRequest('entity.create', [
+            'entity_type' => 'taxonomy',
+            'bundle' => 'tag',
+            'id' => 'tag_second',
+            'state' => 'published',
+            'fields' => ['label' => 'Second Tag'],
+        ], $ctx));
+        $harness->operationBus->execute(new OperationRequest('entity.create', [
+            'entity_type' => 'node',
+            'bundle' => 'article',
+            'id' => 'art_boundary_64',
+            'state' => 'published',
+            'fields' => [
+                'title' => 'Boundary 64',
+                'slug' => 'boundary-64',
+                'author' => $exact64Id,
+                'tags' => ['tag_second'],
+            ],
+        ], $ctx));
+
+        $capOneController = new ContentController(
+            operationBus: $harness->operationBus,
+            queryParser: $queryParser,
+            serializer: $serializer,
+            responder: $responder,
+            schemaRegistry: $schemaRegistry,
+            policyEnforcer: $policyEnforcer,
+            maxResolvedIncludes: 1,
+        );
+
+        $req = $harness->psr17
+            ->createServerRequest('GET', '/api/v1/content/node/article/art_boundary_64')
+            ->withQueryParams(['include' => 'author,tags'])
+            ->withAttribute(HttpKernel::ROUTE_PARAMS_ATTRIBUTE, [
+                'entity_type' => 'node',
+                'bundle' => 'article',
+                'id' => 'art_boundary_64',
+            ])
+            ->withAttribute(ApiResponder::ACTOR_ATTRIBUTE, TestApiHarness::systemActor());
+
+        $capOneRes = $capOneController->get($req);
+        self::assertSame(200, $capOneRes->getStatusCode());
+        $capOneJson = TestApiHarness::decodeJson($capOneRes);
+        $capOneIncluded = TestApiHarness::arr($capOneJson['included']);
+        // Exact 64-char ID is resolved, and the 2nd include is capped at maxResolvedIncludes = 1
+        self::assertCount(1, $capOneIncluded);
+        self::assertSame($exact64Id, TestApiHarness::arr($capOneIncluded[0])['id']);
+
+        // 2. IncludeResolver skips 65-char IDs without calling entity.get and catches ValidationException gracefully
+        $stubGetOp = new class implements OperationInterface {
+            /** @var list<string> */
+            public array $calls = [];
+
+            public function metadata(): OperationMetadata
+            {
+                return new OperationMetadata(
+                    name: 'entity.get',
+                    description: 'Stub entity.get for IncludeResolver tests',
+                    inputSchema: ['type' => 'object'],
+                    outputSchema: ['type' => 'object'],
+                    requiredPermissions: [],
+                    mutatesState: false,
+                    supportsDryRun: false,
+                );
+            }
+
+            public function execute(array $input, ExecutionContext $context): OperationResult
+            {
+                $id = is_string($input['id'] ?? null) ? $input['id'] : '';
+                $this->calls[] = $id;
+
+                throw ValidationException::fromResult(
+                    ValidationResult::invalid([new ValidationError('id', 'Invalid entity ID format.', 'pattern')]),
+                );
+            }
+        };
+
+        $registry = new OperationRegistry();
+        $registry->register($stubGetOp);
+        $stubBus = new OperationBus(
+            registry: $registry,
+            policyEnforcer: new AllowAllPolicyEnforcer(),
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: new NullAuditLogger(),
+        );
+
+        $resolver = new IncludeResolver(
+            operationBus: $stubBus,
+            serializer: new ResourceSerializer(),
+            schemaRegistry: null,
+            maxResolvedIncludes: 10,
+        );
+
+        $over64Id = str_repeat('b', 65);
+        $now = new DateTimeImmutable('2026-12-12T00:00:00+00:00');
+        $record = new EntityRecord(
+            id: 'art_inc_stub',
+            entityType: 'node',
+            bundle: 'article',
+            revisionId: 'rev_1',
+            state: WorkflowState::Published,
+            fields: [
+                'over_limit' => $over64Id,
+                'invalid_ref' => 'bad_id_triggers_validation',
+                'invalid_list' => ['bad_id_triggers_validation', $over64Id],
+            ],
+            createdAt: $now,
+            updatedAt: $now,
+            createdBy: 'usr_1',
+            updatedBy: 'usr_1',
+        );
+
+        [$rels, $included] = $resolver->resolve(
+            records: [$record],
+            query: new ApiQuery(include: ['over_limit', 'invalid_ref', 'invalid_list']),
+            context: $this->adminContext('inc-validation-test'),
+        );
+
+        self::assertSame([], $rels);
+        self::assertSame([], $included);
+        // 65-char ID was never passed to operationBus; invalid_ref was attempted once and cached as null
+        self::assertSame(['bad_id_triggers_validation'], $stubGetOp->calls);
     }
 
     private function seedAlternativeScopeBundles(TestApiHarness $harness): void

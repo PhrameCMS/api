@@ -153,6 +153,7 @@ final class PublicReadApiTest extends TestCase
         self::assertSame('Bearer', $privateBundleMissingAfterGrant->getHeaderLine('WWW-Authenticate'));
 
         // Anonymous filtering or sorting on api_visible: false or redacted actor columns MUST return 422 on public bundle
+        // (including combined filter + sort queries where both are non-empty)
         $restrictedAnonymousQueries = [
             '/api/v1/content/content/article?filter[internal_notes][contains]=Confidential',
             '/api/v1/content/content/article?filter[secret_ref]=auth_pub',
@@ -163,12 +164,31 @@ final class PublicReadApiTest extends TestCase
             '/api/v1/content/content/article?sort=internal_notes',
             '/api/v1/content/content/article?sort=-createdBy',
             '/api/v1/content/content/article?sort=updated_by',
+            '/api/v1/content/content/article?filter[internal_notes][contains]=Confidential&sort=title',
+            '/api/v1/content/content/article?filter[title]=Published&sort=-createdBy',
+            '/api/v1/content/content/article?filter[createdBy]=system_seed&sort=internal_notes',
         ];
         foreach ($restrictedAnonymousQueries as $restrictedUri) {
             $res = $harness->request('GET', $restrictedUri);
             self::assertSame(422, $res->getStatusCode(), sprintf('Expected 422 for "%s".', $restrictedUri));
             self::assertSame('application/problem+json', $res->getHeaderLine('Content-Type'));
         }
+
+        // Combined restricted filter + restricted sort reports both errors in a single 422 response
+        $combinedRestrictedAnon = $harness->request(
+            'GET',
+            '/api/v1/content/content/article?filter[createdBy]=system_seed&sort=internal_notes',
+        );
+        self::assertSame(422, $combinedRestrictedAnon->getStatusCode());
+        $combinedAnonErrors = TestApiHarness::arr(TestApiHarness::decodeJson($combinedRestrictedAnon)['errors']);
+        self::assertCount(2, $combinedAnonErrors);
+        self::assertSame('filter.createdBy', TestApiHarness::arr($combinedAnonErrors[0])['path']);
+        self::assertSame('sort.0.field', TestApiHarness::arr($combinedAnonErrors[1])['path']);
+
+        // Legitimate combined filter + sort query on public fields succeeds
+        $validCombinedAnon = $harness->request('GET', '/api/v1/content/content/article?filter[title]=Published+One&sort=title');
+        self::assertSame(200, $validCombinedAnon->getStatusCode());
+        self::assertCount(1, TestApiHarness::arr(TestApiHarness::decodeJson($validCombinedAnon)['data']));
 
         // On a private bundle, anonymous filter/sort probes STILL return 401 (never leak field names via 422)
         $privateBundleFilterProbe = $harness->request('GET', '/api/v1/content/internal/secret_bundle?filter[createdBy]=system_seed');
@@ -294,6 +314,21 @@ final class PublicReadApiTest extends TestCase
 
         $authHiddenSort = $harness->request('GET', '/api/v1/content/content/article?sort=internal_notes', token: $adminToken);
         self::assertSame(422, $authHiddenSort->getStatusCode());
+
+        // Authenticated combined filter + sort with restricted field MUST still return 422
+        $authCombinedRestrictedFilter = $harness->request(
+            'GET',
+            '/api/v1/content/content/article?filter[internal_notes][contains]=Confidential&sort=title',
+            token: $adminToken,
+        );
+        self::assertSame(422, $authCombinedRestrictedFilter->getStatusCode());
+
+        $authCombinedRestrictedSort = $harness->request(
+            'GET',
+            '/api/v1/content/content/article?filter[title]=Published&sort=internal_notes',
+            token: $adminToken,
+        );
+        self::assertSame(422, $authCombinedRestrictedSort->getStatusCode());
 
         // Authenticated caller WITHOUT permission on bundle gets 403 (not 422) even when probing hidden field names
         $noPermToken = $harness->issueToken('no_perm', ['config.read']);

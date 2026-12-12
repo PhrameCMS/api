@@ -16,6 +16,7 @@ use PhrameCms\Api\Query\QueryParser;
 use PhrameCms\Api\Serializer\ResourceSerializer;
 use PhrameCms\Config\Exception\ConfigException;
 use PhrameCms\Config\Exception\ConfigValidationException;
+use PhrameCms\Config\Exception\SnapshotNotFoundException;
 use PhrameCms\Core\Exception\ValidationException;
 use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Schema\ValidationError;
@@ -376,6 +377,44 @@ final class ApiResponderTest extends TestCase
 
         $res404NotFound = $responder->fromThrowable(EntityNotFoundException::forId('missing_1'), $request);
         self::assertSame(404, $res404NotFound->getStatusCode());
+        $notFoundJson = TestApiHarness::decodeJson($res404NotFound);
+        self::assertSame('/api/v1/content/media/image/media_1', $notFoundJson['instance']);
+
+        // Empty EntityNotFoundException and SnapshotNotFoundException messages fall back to 'Resource not found.'
+        foreach ([
+            'empty entity not found' => new EntityNotFoundException(''),
+            'empty snapshot not found' => new SnapshotNotFoundException(''),
+        ] as $label => $emptyNotFoundException) {
+            $resEmpty404 = $responder->fromThrowable($emptyNotFoundException, $request);
+            self::assertSame(404, $resEmpty404->getStatusCode(), $label);
+            $empty404Json = TestApiHarness::decodeJson($resEmpty404);
+            self::assertSame(ApiResponder::NOT_FOUND_TYPE, $empty404Json['type'], $label);
+            self::assertSame('Not Found', $empty404Json['title'], $label);
+            self::assertSame('Resource not found.', $empty404Json['detail'], $label);
+            self::assertSame('/api/v1/content/media/image/media_1', $empty404Json['instance'], $label);
+        }
+
+        // Direct notFound() and 401 include instance when path is non-empty, omit instance when URI path is empty
+        $directNotFound = $responder->notFound('Config missing.', $request);
+        self::assertSame(404, $directNotFound->getStatusCode());
+        self::assertSame('/api/v1/content/media/image/media_1', TestApiHarness::decodeJson($directNotFound)['instance']);
+
+        $res401WithInstance = $responder->fromThrowable(new HttpException(401, 'Auth needed.'), $request);
+        self::assertSame(401, $res401WithInstance->getStatusCode());
+        self::assertSame('/api/v1/content/media/image/media_1', TestApiHarness::decodeJson($res401WithInstance)['instance']);
+
+        $emptyPathRequest = $psr17->createServerRequest('GET', '');
+        $res401EmptyPath = $responder->fromThrowable(new HttpException(401, 'Auth needed.'), $emptyPathRequest);
+        self::assertSame(401, $res401EmptyPath->getStatusCode());
+        self::assertArrayNotHasKey('instance', TestApiHarness::decodeJson($res401EmptyPath));
+
+        $res404EmptyPath = $responder->fromThrowable(new EntityNotFoundException('Gone.'), $emptyPathRequest);
+        self::assertSame(404, $res404EmptyPath->getStatusCode());
+        self::assertArrayNotHasKey('instance', TestApiHarness::decodeJson($res404EmptyPath));
+
+        $directNotFoundEmptyPath = $responder->notFound('Gone.', $emptyPathRequest);
+        self::assertSame(404, $directNotFoundEmptyPath->getStatusCode());
+        self::assertArrayNotHasKey('instance', TestApiHarness::decodeJson($directNotFoundEmptyPath));
     }
 
     public function testAnonymousDetectionCacheableJsonApiAndVaryHeaderMerge(): void
