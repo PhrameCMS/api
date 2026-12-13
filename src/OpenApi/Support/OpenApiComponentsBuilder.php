@@ -6,6 +6,7 @@ namespace PhrameCms\Api\OpenApi\Support;
 
 use PhrameCms\Api\Http\Support\ApiResponder;
 use PhrameCms\Entity\Workflow\WorkflowState;
+use Psr\Log\LoggerInterface;
 
 /**
  * Internal builder for shared OpenAPI 3.1.0 component schemas, parameters, request bodies, and responses.
@@ -117,19 +118,63 @@ final readonly class OpenApiComponentsBuilder
         string $documentSchemaName,
         string $collectionSchemaName,
         array $hiddenFields,
+        ?LoggerInterface $logger = null,
     ): array {
-        $rawProperties = is_array($compiledSchema['properties'] ?? null) ? $compiledSchema['properties'] : [];
-        $properties = [];
-        foreach ($rawProperties as $fieldName => $fieldSchema) {
-            if (is_string($fieldName) && is_array($fieldSchema) && !isset($hiddenFields[$fieldName])) {
-                $properties[$fieldName] = $fieldSchema;
+        $rawProperties = [];
+        if (array_key_exists('properties', $compiledSchema)) {
+            if (is_array($compiledSchema['properties'])) {
+                $rawProperties = $compiledSchema['properties'];
+            } else {
+                $logger?->warning('OpenAPI bundle schema has non-array "properties"; ignoring properties.', [
+                    'entity_type' => $entityType,
+                    'bundle' => $bundle,
+                    'actual_type' => get_debug_type($compiledSchema['properties']),
+                ]);
             }
         }
 
+        $properties = [];
+        foreach ($rawProperties as $fieldName => $fieldSchema) {
+            if (!is_string($fieldName) || $fieldName === '' || !is_array($fieldSchema)) {
+                $logger?->warning('Skipping malformed OpenAPI property definition.', [
+                    'entity_type' => $entityType,
+                    'bundle' => $bundle,
+                    'field' => (string) $fieldName,
+                    'actual_type' => get_debug_type($fieldSchema),
+                ]);
+                continue;
+            }
+
+            if (isset($hiddenFields[$fieldName])) {
+                continue;
+            }
+
+            $properties[$fieldName] = $fieldSchema;
+        }
+
         $required = [];
-        if (is_array($compiledSchema['required'] ?? null)) {
-            foreach ($compiledSchema['required'] as $requiredField) {
-                if (is_string($requiredField) && $requiredField !== '' && !isset($hiddenFields[$requiredField])) {
+        if (array_key_exists('required', $compiledSchema)) {
+            if (!is_array($compiledSchema['required'])) {
+                $logger?->warning('OpenAPI bundle schema has non-array "required"; ignoring required list.', [
+                    'entity_type' => $entityType,
+                    'bundle' => $bundle,
+                    'actual_type' => get_debug_type($compiledSchema['required']),
+                ]);
+            } else {
+                foreach ($compiledSchema['required'] as $requiredField) {
+                    if (!is_string($requiredField) || $requiredField === '') {
+                        $logger?->warning('Skipping invalid OpenAPI required field entry.', [
+                            'entity_type' => $entityType,
+                            'bundle' => $bundle,
+                            'actual_type' => get_debug_type($requiredField),
+                        ]);
+                        continue;
+                    }
+
+                    if (isset($hiddenFields[$requiredField])) {
+                        continue;
+                    }
+
                     $required[] = $requiredField;
                 }
             }
