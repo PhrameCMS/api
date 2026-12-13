@@ -11,6 +11,7 @@ use PhrameCms\Api\OpenApi\Support\BundlePathsBuilder;
 use PhrameCms\Api\OpenApi\Support\OpenApiComponentsBuilder;
 use PhrameCms\Api\OpenApi\Support\StaticPathsBuilder;
 use PhrameCms\Api\Support\FieldVisibility;
+use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
 use PhrameCms\Entity\Contract\BundleSchemaCompilerInterface;
 use PhrameCms\Entity\Contract\EntitySchemaRegistryInterface;
 use Psr\EventDispatcher\EventDispatcherInterface;
@@ -18,6 +19,7 @@ use Psr\EventDispatcher\EventDispatcherInterface;
 final readonly class OpenApiGenerator implements OpenApiGeneratorInterface
 {
     public const string OPENAPI_VERSION = '3.1.0';
+    public const string LOG_CHANNEL = 'api';
 
     /** @var non-empty-list<array{url: string, description?: string}> */
     private array $servers;
@@ -33,6 +35,7 @@ final readonly class OpenApiGenerator implements OpenApiGeneratorInterface
         array $servers = [['url' => '/']],
         private bool $publicOpenApi = true,
         private ?EntitySchemaRegistryInterface $schemaRegistry = null,
+        private ?LoggerChannelFactoryInterface $loggerFactory = null,
     ) {
         if (trim($title) === '') {
             throw new InvalidArgumentException('OpenAPI info title must not be empty.');
@@ -57,6 +60,7 @@ final readonly class OpenApiGenerator implements OpenApiGeneratorInterface
 
     public function generate(): array
     {
+        $logger = $this->loggerFactory?->channel(self::LOG_CHANNEL);
         $schemas = OpenApiComponentsBuilder::baseSchemas();
         $paths = [];
 
@@ -64,9 +68,25 @@ final readonly class OpenApiGenerator implements OpenApiGeneratorInterface
         ksort($compiledByType);
 
         foreach ($compiledByType as $entityType => $bundles) {
+            if (trim($entityType) === '') {
+                $logger?->warning('Skipping OpenAPI bundle definitions for empty entity type.', [
+                    'entity_type' => $entityType,
+                    'bundle_count' => count($bundles),
+                ]);
+                continue;
+            }
+
             ksort($bundles);
 
             foreach ($bundles as $bundle => $compiledSchema) {
+                if (trim($bundle) === '') {
+                    $logger?->warning('Skipping OpenAPI bundle definition with empty bundle name.', [
+                        'entity_type' => $entityType,
+                        'bundle' => $bundle,
+                    ]);
+                    continue;
+                }
+
                 $resourceType = sprintf('%s--%s', $entityType, $bundle);
                 $fieldsSchemaName = $resourceType . '.Fields';
                 $resourceSchemaName = $resourceType . '.Resource';
@@ -83,9 +103,18 @@ final readonly class OpenApiGenerator implements OpenApiGeneratorInterface
                     documentSchemaName: $documentSchemaName,
                     collectionSchemaName: $collectionSchemaName,
                     hiddenFields: FieldVisibility::hiddenFields($this->schemaRegistry, $entityType, $bundle),
+                    logger: $logger,
                 );
 
                 foreach ($bundleSchemas as $schemaName => $schemaDefinition) {
+                    if (array_key_exists($schemaName, $schemas)) {
+                        $logger?->warning('OpenAPI component schema collision detected; overwriting existing schema.', [
+                            'entity_type' => $entityType,
+                            'bundle' => $bundle,
+                            'schema' => $schemaName,
+                        ]);
+                    }
+
                     $schemas[$schemaName] = $schemaDefinition;
                 }
 

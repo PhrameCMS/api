@@ -12,6 +12,7 @@ use PhrameCms\Config\Exception\ConfigValidationException;
 use PhrameCms\Config\Exception\InvalidConfigNameException;
 use PhrameCms\Config\Exception\SnapshotNotFoundException;
 use PhrameCms\Core\Contract\ActorInterface;
+use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
 use PhrameCms\Core\Exception\AuthorizationException;
 use PhrameCms\Core\Exception\ValidationException;
 use PhrameCms\Core\Operation\ExecutionContext;
@@ -27,6 +28,7 @@ use PhrameCms\Routing\Exception\RouteNotFoundException;
 use PhrameCms\Routing\Http\ProblemDetails;
 use PhrameCms\Routing\Http\ProblemDetailsResponder;
 use PhrameCms\Routing\HttpKernel;
+use PhrameCms\Routing\Route;
 use Psr\Http\Message\ResponseFactoryInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -44,12 +46,14 @@ final readonly class ApiResponder
     public const string NOT_FOUND_TYPE = 'https://phramecms.dev/problems/not-found';
     public const int DEFAULT_PUBLIC_CACHE_MAX_AGE = 60;
     public const string AUTHENTICATED_CACHE_CONTROL = 'private, no-store';
+    public const string LOG_CHANNEL = 'api';
 
     public function __construct(
         private ResponseFactoryInterface $responseFactory,
         private StreamFactoryInterface $streamFactory,
         private ProblemDetailsResponder $problemDetailsResponder,
         private int $publicCacheMaxAge = self::DEFAULT_PUBLIC_CACHE_MAX_AGE,
+        private ?LoggerChannelFactoryInterface $loggerFactory = null,
     ) {
         if ($publicCacheMaxAge < 0) {
             throw new InvalidArgumentException(sprintf(
@@ -178,6 +182,11 @@ final readonly class ApiResponder
     public function fromThrowable(Throwable $exception, ServerRequestInterface $request): ResponseInterface
     {
         $response = $this->mapThrowableToResponse($exception, $request);
+        $status = $response->getStatusCode();
+
+        if ($status >= 500) {
+            $this->logUnhandledAdapterException($exception, $request, $status);
+        }
 
         return $this->attachCorrelationId($response, $request);
     }
@@ -325,6 +334,51 @@ final readonly class ApiResponder
             $this->problemDetailsResponder->createResponse($problem),
             $request,
         );
+    }
+
+    private function logUnhandledAdapterException(
+        Throwable $exception,
+        ServerRequestInterface $request,
+        int $status,
+    ): void {
+        $logger = $this->loggerFactory?->channel(self::LOG_CHANNEL);
+        if ($logger === null) {
+            return;
+        }
+
+        $context = [
+            'exception' => $exception,
+            'status' => $status,
+            'http_method' => $request->getMethod(),
+            'http_path' => $request->getUri()->getPath(),
+        ];
+
+        $route = $request->getAttribute(HttpKernel::ROUTE_ATTRIBUTE);
+        if ($route instanceof Route) {
+            $context['route'] = $route->name;
+        }
+
+        $entityType = $this->optionalRouteParam($request, 'entity_type');
+        if ($entityType !== null) {
+            $context['entity_type'] = $entityType;
+        }
+
+        $bundle = $this->optionalRouteParam($request, 'bundle');
+        if ($bundle !== null) {
+            $context['bundle'] = $bundle;
+        }
+
+        $entityId = $this->optionalRouteParam($request, 'id');
+        if ($entityId !== null) {
+            $context['entity_id'] = $entityId;
+        }
+
+        $configName = $this->optionalRouteParam($request, 'name');
+        if ($configName !== null) {
+            $context['config_name'] = $configName;
+        }
+
+        $logger->error('Unhandled exception in API adapter.', $context);
     }
 
     private function mapThrowableToResponse(Throwable $exception, ServerRequestInterface $request): ResponseInterface

@@ -23,6 +23,7 @@ use PhrameCms\Config\ConfigManager;
 use PhrameCms\Config\ConfigModule;
 use PhrameCms\Config\Contract\ConfigSchemaProviderInterface;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
+use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Operation\OperationBus;
@@ -107,6 +108,9 @@ final class ApiModule implements ModuleInterface
                 responseFactory: TypedContainer::resolve($container, ResponseFactoryInterface::class),
                 streamFactory: TypedContainer::resolve($container, StreamFactoryInterface::class),
                 problemDetailsResponder: TypedContainer::resolve($container, ProblemDetailsResponder::class),
+                loggerFactory: $container->has(LoggerChannelFactoryInterface::class)
+                    ? TypedContainer::resolve($container, LoggerChannelFactoryInterface::class)
+                    : null,
             ),
         );
 
@@ -164,6 +168,9 @@ final class ApiModule implements ModuleInterface
                     publicOpenApi: $publicOpenApi,
                     schemaRegistry: $container->has(EntitySchemaRegistryInterface::class)
                         ? TypedContainer::resolve($container, EntitySchemaRegistryInterface::class)
+                        : null,
+                    loggerFactory: $container->has(LoggerChannelFactoryInterface::class)
+                        ? TypedContainer::resolve($container, LoggerChannelFactoryInterface::class)
                         : null,
                 );
             },
