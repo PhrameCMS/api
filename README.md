@@ -20,13 +20,13 @@ Plug-and-play headless REST / JSON:API and dynamic OpenAPI 3.1 module for **Phra
   - `DELETE /api/v1/content/{entity_type}/{bundle}/{id}` (delete; supports `?dry_run=true`, `Idempotency-Key`, and `409 Conflict` referential-integrity protection)
   - `GET /api/v1/content/{entity_type}/{bundle}/{id}/revisions` (immutable revision history)
   - `POST /api/v1/content/{entity_type}/{bundle}/{id}/transitions` (workflow transitions; supports `?dry_run=true` and `Idempotency-Key`)
-- **Query Capabilities**: Standardized filtering (`?filter[state]=published`), sorting (`?sort=-createdAt,title`, max 10 clauses by default), offset pagination (`?page[limit]=50&page[offset]=0`, max limit 100), sparse fieldsets (`?fields[node--article]=title,slug` or `?fields[article]=title,slug`), and relationship inclusion (`?include=author,tags`, restricted to visible `entity_reference` fields with configurable caps). Unrecognized query parameters return actionable HTTP `422` RFC 9457 Problem Details.
+- **Query Capabilities**: Standardized filtering (`?filter[state]=published`), sorting (`?sort=-created_at,title`, max 10 clauses by default), offset pagination (`?page[limit]=50&page[offset]=0`, max limit 100), sparse fieldsets (`?fields[node--article]=title,slug` or `?fields[article]=title,slug`), and relationship inclusion (`?include=author,tags`, restricted to visible `entity_reference` fields with configurable caps). Unrecognized query parameters return actionable HTTP `422` RFC 9457 Problem Details.
 - **Config & Schema Introspection Endpoints**:
   - `GET /api/v1/schema`, `GET /api/v1/schema/entities/{entity_type}`, and `GET /api/v1/schema/entities/{entity_type}/{bundle}` exposing live compiled JSON Schemas.
   - `GET /api/v1/config` (optional `?prefix=...`), `GET /api/v1/config/diff` (optional `?prefix=...`, `?snapshot_id=...`), `GET /api/v1/config/{name}`, `PUT /api/v1/config/{name}` (`?dry_run=true`, `Idempotency-Key`), and `DELETE /api/v1/config/{name}` (`?dry_run=true`, `?reason=...`, `Idempotency-Key`).
-- **Dynamic OpenAPI 3.1 Specification**: Automatically generates `GET /api/v1/openapi.json` from registered entity bundles & field types (`BundleSchemaCompilerInterface`), static API routes, and PSR-14 `OpenApiAlterEvent` listeners while omitting `apiVisible: false` fields.
+- **Dynamic OpenAPI 3.1 Specification**: Automatically generates `GET /api/v1/openapi.json` from registered entity bundles & field types (`BundleSchemaCompilerInterface`), static API routes, and PSR-14 `OpenApiAlterEvent` listeners while omitting `api_visible: false` fields.
 - **Opt-In Public Reads, ETag Caching & CORS**:
-  - Anonymous published-content reads (`optional_auth`) when `entity.<entity_type>.<bundle>.read_published` is granted to `role_anonymous`, automatically redacting `createdBy`/`updatedBy` and `apiVisible: false` fields and emitting SHA-256 `ETag`, `If-None-Match` (`304 Not Modified`), `Cache-Control: public, max-age=60` (vs. `private, no-store` for authenticated responses), and `Vary`.
+  - Anonymous published-content reads (`optional_auth`) when `entity.<entity_type>.<bundle>.read_published` is granted to `role_anonymous`, automatically redacting `created_by`/`updated_by` and `api_visible: false` fields and emitting SHA-256 `ETag`, `If-None-Match` (`304 Not Modified`), `Cache-Control: public, max-age=60` (vs. `private, no-store` for authenticated responses), and `Vary`.
   - Dynamic CORS middleware (`CorsMiddleware`, configured via `api.cors` and disabled by default) enforcing RFC 6454 origin validation, disallowing `*` with `allow_credentials: true`, and merging `Vary: Origin`.
 - **Thin Adapter & RFC 9457 Errors**: Contains zero duplicated domain logic; every content, config, and schema request invokes Core's `OperationBus`, and all errors are formatted as RFC 9457 Problem Details (`application/problem+json`) via `phramecms/routing`.
 
@@ -50,11 +50,11 @@ Mutating endpoints accept both `application/vnd.api+json` and `application/json`
 ## Dependencies
 
 - PHP `^8.5`
-- `phramecms/core` (`^0.2`)
-- `phramecms/routing` (`^0.2`)
-- `phramecms/entity` (`^0.2`)
-- `phramecms/config` (`^0.2`)
-- `phramecms/user` (`^0.2`, optional — enables Bearer token auth & RBAC/ABAC policy enforcement; endpoints fail closed with `401` when omitted)
+- `phramecms/core` (`^0.3.3`)
+- `phramecms/routing` (`^0.3.2`)
+- `phramecms/entity` (`^0.3.3`)
+- `phramecms/config` (`^0.3`)
+- `phramecms/user` (`^0.3`, optional — enables Bearer token auth & RBAC/ABAC policy enforcement; endpoints fail closed with `401` when omitted)
 
 ## Ecosystem
 
