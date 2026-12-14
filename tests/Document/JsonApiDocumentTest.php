@@ -34,7 +34,7 @@ final class JsonApiDocumentTest extends TestCase
                     'data' => ['type' => 'user--user', 'id' => 'usr_1'],
                 ],
             ],
-            meta: ['revisionId' => 'rev_5'],
+            meta: ['revision_id' => 'rev_5'],
         );
 
         $expectedFull = [
@@ -46,7 +46,7 @@ final class JsonApiDocumentTest extends TestCase
                     'data' => ['type' => 'user--user', 'id' => 'usr_1'],
                 ],
             ],
-            'meta' => ['revisionId' => 'rev_5'],
+            'meta' => ['revision_id' => 'rev_5'],
         ];
 
         self::assertSame($expectedFull, $full->toArray());

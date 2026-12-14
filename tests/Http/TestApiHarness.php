@@ -13,6 +13,7 @@ use PhrameCms\Core\Operation\OperationBus;
 use PhrameCms\Core\Operation\OperationRegistry;
 use PhrameCms\Core\Security\ActorType;
 use PhrameCms\Database\DatabaseModule;
+use PhrameCms\Database\Schema\SchemaInstallRunner;
 use PhrameCms\Entity\EntityModule;
 use PhrameCms\Routing\HttpKernel;
 use PhrameCms\Routing\RoutingModule;
@@ -43,6 +44,10 @@ final readonly class TestApiHarness
         $this->kernel->boot();
 
         $container = $this->kernel->container();
+
+        $schemaRunner = $container->get(SchemaInstallRunner::class);
+        assert($schemaRunner instanceof SchemaInstallRunner);
+        $schemaRunner->installAll();
 
         $httpKernel = $container->get(HttpKernel::class);
         $operationBus = $container->get(OperationBus::class);

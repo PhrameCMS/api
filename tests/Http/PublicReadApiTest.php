@@ -89,18 +89,22 @@ final class PublicReadApiTest extends TestCase
             $attrs = TestApiHarness::arr($item['attributes']);
             self::assertSame('published', $attrs['state']);
             self::assertArrayHasKey('title', $attrs);
-            self::assertArrayHasKey('createdAt', $attrs);
-            self::assertArrayHasKey('updatedAt', $attrs);
+            self::assertArrayHasKey('created_at', $attrs);
+            self::assertArrayHasKey('updated_at', $attrs);
+            self::assertArrayNotHasKey('createdAt', $attrs);
+            self::assertArrayNotHasKey('updatedAt', $attrs);
+            self::assertArrayNotHasKey('created_by', $attrs);
+            self::assertArrayNotHasKey('updated_by', $attrs);
             self::assertArrayNotHasKey('createdBy', $attrs);
             self::assertArrayNotHasKey('updatedBy', $attrs);
             self::assertArrayNotHasKey('internal_notes', $attrs);
             self::assertArrayNotHasKey('secret_ref', $attrs);
         }
 
-        // 2b. Sparse fieldsets CANNOT leak createdBy, updatedBy, or api_visible: false fields
+        // 2b. Sparse fieldsets CANNOT leak created_by, updated_by, or api_visible: false fields
         $sparseRes = $harness->request(
             'GET',
-            '/api/v1/content/content/article/art_pub_1?fields[content--article]=title,internal_notes,secret_ref,createdBy,updatedBy',
+            '/api/v1/content/content/article/art_pub_1?fields[content--article]=title,internal_notes,secret_ref,created_by,updated_by',
         );
         self::assertSame(200, $sparseRes->getStatusCode());
         $sparseAttrs = TestApiHarness::arr(TestApiHarness::arr(TestApiHarness::decodeJson($sparseRes)['data'])['attributes']);
@@ -242,6 +246,8 @@ final class PublicReadApiTest extends TestCase
         $authAttrs = TestApiHarness::arr($includedById['auth_pub']['attributes']);
         self::assertSame('Alice Public', $authAttrs['display_name']);
         self::assertArrayNotHasKey('private_email', $authAttrs);
+        self::assertArrayNotHasKey('created_by', $authAttrs);
+        self::assertArrayNotHasKey('updated_by', $authAttrs);
         self::assertArrayNotHasKey('createdBy', $authAttrs);
         self::assertArrayNotHasKey('updatedBy', $authAttrs);
 
@@ -301,12 +307,14 @@ final class PublicReadApiTest extends TestCase
         self::assertSame('private, no-store', $authSingle->getHeaderLine('Cache-Control'));
         self::assertSame('', $authSingle->getHeaderLine('ETag'));
         $authAttrsFull = TestApiHarness::arr(TestApiHarness::arr(TestApiHarness::decodeJson($authSingle)['data'])['attributes']);
-        self::assertArrayHasKey('createdBy', $authAttrsFull);
-        self::assertArrayHasKey('updatedBy', $authAttrsFull);
+        self::assertArrayHasKey('created_by', $authAttrsFull);
+        self::assertArrayHasKey('updated_by', $authAttrsFull);
+        self::assertArrayNotHasKey('createdBy', $authAttrsFull);
+        self::assertArrayNotHasKey('updatedBy', $authAttrsFull);
         self::assertArrayNotHasKey('internal_notes', $authAttrsFull);
 
-        // Authenticated caller can filter on createdBy, but still cannot filter/sort on api_visible: false fields
-        $authCreatedByFilter = $harness->request('GET', '/api/v1/content/content/article?filter[createdBy]=system_seed', token: $adminToken);
+        // Authenticated caller can filter on created_by, but still cannot filter/sort on api_visible: false fields
+        $authCreatedByFilter = $harness->request('GET', '/api/v1/content/content/article?filter[created_by]=system_seed', token: $adminToken);
         self::assertSame(200, $authCreatedByFilter->getStatusCode());
 
         $authHiddenFilter = $harness->request('GET', '/api/v1/content/content/article?filter[internal_notes][contains]=Confidential', token: $adminToken);

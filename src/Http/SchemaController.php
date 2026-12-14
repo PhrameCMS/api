@@ -61,7 +61,7 @@ final readonly class SchemaController
                         type: 'entity-schema',
                         id: sprintf('%s.%s', $type, $bundle),
                         attributes: [
-                            'entityType' => $type,
+                            'entity_type' => $type,
                             'bundle' => $bundle,
                             'schema' => $normalizedSchema,
                         ],
@@ -114,7 +114,7 @@ final readonly class SchemaController
                         type: 'entity-schema',
                         id: sprintf('%s.%s', $entityType, $bundle),
                         attributes: [
-                            'entityType' => $entityType,
+                            'entity_type' => $entityType,
                             'bundle' => $bundle,
                             'schema' => $normalizedSchema,
                         ],

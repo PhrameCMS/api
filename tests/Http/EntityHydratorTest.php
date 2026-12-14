@@ -15,21 +15,27 @@ final class EntityHydratorTest extends TestCase
     {
         $record = EntityHydrator::hydrateRecord([
             'id' => 'person_ada',
-            'entityType' => 'profile',
+            'entity_type' => 'profile',
             'bundle' => 'person',
-            'revisionId' => 'rev_1',
+            'revision_id' => 'rev_1',
             'state' => 'published',
-            'displayLabel' => 'Ada Lovelace',
+            'display_label' => 'Ada Lovelace',
             'fields' => [
                 'first_name' => 'Ada',
                 'last_name' => 'Lovelace',
             ],
-            'createdAt' => '2026-11-25T10:00:00+00:00',
-            'updatedAt' => '2026-11-25T10:05:00+00:00',
-            'createdBy' => 'usr_1',
-            'updatedBy' => 'usr_2',
+            'created_at' => '2026-11-25T10:00:00+00:00',
+            'updated_at' => '2026-11-25T10:05:00+00:00',
+            'created_by' => 'usr_1',
+            'updated_by' => 'usr_2',
         ]);
 
+        self::assertSame('person_ada', $record->id);
+        self::assertSame('profile', $record->entityType);
+        self::assertSame('person', $record->bundle);
+        self::assertSame('rev_1', $record->revisionId);
+        self::assertSame('usr_1', $record->createdBy);
+        self::assertSame('usr_2', $record->updatedBy);
         self::assertSame('Ada Lovelace', $record->displayLabel);
         self::assertSame('Ada Lovelace', $record->displayLabel());
     }
@@ -38,25 +44,25 @@ final class EntityHydratorTest extends TestCase
     {
         $basePayload = [
             'id' => 'art_1',
-            'entityType' => 'node',
+            'entity_type' => 'node',
             'bundle' => 'article',
-            'revisionId' => 'rev_1',
+            'revision_id' => 'rev_1',
             'state' => 'draft',
             'fields' => [
                 'title' => 'Fallback Title',
                 'slug' => 'fallback-title',
             ],
-            'createdAt' => '2026-11-25T10:00:00+00:00',
-            'updatedAt' => '2026-11-25T10:05:00+00:00',
-            'createdBy' => 'usr_1',
-            'updatedBy' => 'usr_2',
+            'created_at' => '2026-11-25T10:00:00+00:00',
+            'updated_at' => '2026-11-25T10:05:00+00:00',
+            'created_by' => 'usr_1',
+            'updated_by' => 'usr_2',
         ];
 
         $omitted = EntityHydrator::hydrateRecord($basePayload);
         self::assertNull($omitted->displayLabel);
         self::assertSame('Fallback Title', $omitted->displayLabel());
 
-        $explicitNull = EntityHydrator::hydrateRecord(array_merge($basePayload, ['displayLabel' => null]));
+        $explicitNull = EntityHydrator::hydrateRecord(array_merge($basePayload, ['display_label' => null]));
         self::assertNull($explicitNull->displayLabel);
         self::assertSame('Fallback Title', $explicitNull->displayLabel());
     }
@@ -64,16 +70,36 @@ final class EntityHydratorTest extends TestCase
     public function testHydrateRecordRejectsNonStringDisplayLabel(): void
     {
         $this->expectException(RuntimeException::class);
-        $this->expectExceptionMessage('displayLabel');
+        $this->expectExceptionMessage('display_label');
 
         EntityHydrator::hydrateRecord([
             'id' => 'art_1',
+            'entity_type' => 'node',
+            'bundle' => 'article',
+            'revision_id' => 'rev_1',
+            'state' => 'draft',
+            'display_label' => 12345,
+            'fields' => ['title' => 'Test'],
+            'created_at' => '2026-11-25T10:00:00+00:00',
+            'updated_at' => '2026-11-25T10:05:00+00:00',
+            'created_by' => 'usr_1',
+            'updated_by' => 'usr_2',
+        ]);
+    }
+
+    public function testHydrateRecordRejectsLegacyCamelCasePayload(): void
+    {
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('entity_type');
+
+        EntityHydrator::hydrateRecord([
+            'id' => 'art_legacy',
             'entityType' => 'node',
             'bundle' => 'article',
             'revisionId' => 'rev_1',
             'state' => 'draft',
-            'displayLabel' => 12345,
-            'fields' => ['title' => 'Test'],
+            'displayLabel' => 'Legacy',
+            'fields' => ['title' => 'Legacy'],
             'createdAt' => '2026-11-25T10:00:00+00:00',
             'updatedAt' => '2026-11-25T10:05:00+00:00',
             'createdBy' => 'usr_1',
@@ -87,28 +113,28 @@ final class EntityHydratorTest extends TestCase
             'items' => [
                 [
                     'id' => 'person_1',
-                    'entityType' => 'profile',
+                    'entity_type' => 'profile',
                     'bundle' => 'person',
-                    'revisionId' => 'rev_1',
+                    'revision_id' => 'rev_1',
                     'state' => 'published',
-                    'displayLabel' => 'Grace Hopper',
+                    'display_label' => 'Grace Hopper',
                     'fields' => ['first_name' => 'Grace', 'last_name' => 'Hopper'],
-                    'createdAt' => '2026-11-25T10:00:00+00:00',
-                    'updatedAt' => '2026-11-25T10:05:00+00:00',
-                    'createdBy' => 'usr_1',
-                    'updatedBy' => 'usr_1',
+                    'created_at' => '2026-11-25T10:00:00+00:00',
+                    'updated_at' => '2026-11-25T10:05:00+00:00',
+                    'created_by' => 'usr_1',
+                    'updated_by' => 'usr_1',
                 ],
                 [
                     'id' => 'person_2',
-                    'entityType' => 'profile',
+                    'entity_type' => 'profile',
                     'bundle' => 'person',
-                    'revisionId' => 'rev_2',
+                    'revision_id' => 'rev_2',
                     'state' => 'draft',
                     'fields' => ['first_name' => 'Alan'],
-                    'createdAt' => '2026-11-25T10:00:00+00:00',
-                    'updatedAt' => '2026-11-25T10:05:00+00:00',
-                    'createdBy' => 'usr_1',
-                    'updatedBy' => 'usr_1',
+                    'created_at' => '2026-11-25T10:00:00+00:00',
+                    'updated_at' => '2026-11-25T10:05:00+00:00',
+                    'created_by' => 'usr_1',
+                    'updated_by' => 'usr_1',
                 ],
             ],
             'total' => 2,

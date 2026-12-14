@@ -139,6 +139,17 @@ final class OpenApiGeneratorTest extends TestCase
                         'additionalProperties' => true,
                     ],
                 ],
+                'errors_by_path' => [
+                    'type' => 'object',
+                    'additionalProperties' => [
+                        'type' => 'array',
+                        'items' => ['type' => 'string'],
+                    ],
+                ],
+                'allowed_methods' => [
+                    'type' => 'array',
+                    'items' => ['type' => 'string'],
+                ],
             ],
             'additionalProperties' => true,
         ], $schemas['ProblemDetails']);
@@ -257,10 +268,10 @@ final class OpenApiGeneratorTest extends TestCase
                             'type' => 'string',
                             'enum' => ['draft', 'in_review', 'published', 'archived'],
                         ],
-                        'createdAt' => ['type' => 'string', 'format' => 'date-time'],
-                        'updatedAt' => ['type' => 'string', 'format' => 'date-time'],
-                        'createdBy' => ['type' => 'string'],
-                        'updatedBy' => ['type' => 'string'],
+                        'created_at' => ['type' => 'string', 'format' => 'date-time'],
+                        'updated_at' => ['type' => 'string', 'format' => 'date-time'],
+                        'created_by' => ['type' => 'string'],
+                        'updated_by' => ['type' => 'string'],
                     ]),
                     'additionalProperties' => false,
                     'required' => ['slug', 'title'],
@@ -272,8 +283,8 @@ final class OpenApiGeneratorTest extends TestCase
                 'meta' => [
                     'type' => 'object',
                     'properties' => [
-                        'revisionId' => ['type' => 'string'],
-                        'displayLabel' => ['type' => 'string'],
+                        'revision_id' => ['type' => 'string'],
+                        'display_label' => ['type' => 'string'],
                     ],
                     'additionalProperties' => true,
                 ],
@@ -304,7 +315,9 @@ final class OpenApiGeneratorTest extends TestCase
 
         self::assertSame('{first_name} {last_name}', $personFields['x-phrame-label-template']);
         self::assertSame('{first_name} {last_name}', $personResource['x-phrame-label-template']);
-        self::assertSame(['type' => 'string'], $personMetaProps['displayLabel']);
+        self::assertSame(['type' => 'string'], $personMetaProps['display_label']);
+        self::assertArrayNotHasKey('displayLabel', $personMetaProps);
+        self::assertArrayNotHasKey('revisionId', $personMetaProps);
 
         self::assertSame([
             'type' => 'object',
@@ -464,6 +477,83 @@ final class OpenApiGeneratorTest extends TestCase
         );
         self::assertArrayNotHasKey('internal_code', TestApiHarness::arr($internalResourceAttrs['properties']));
         self::assertArrayNotHasKey('required', $internalResourceAttrs);
+    }
+
+    public function testGeneratedComponentSchemasEmitStrictlySnakeCasePropertyKeys(): void
+    {
+        $compiler = $this->createStubCompiler([
+            'node' => [
+                'article' => [
+                    'title' => 'Article',
+                    'type' => 'object',
+                    'properties' => [
+                        'title' => ['type' => 'string'],
+                        'published_slug' => ['type' => 'string'],
+                    ],
+                    'required' => ['title'],
+                    'additionalProperties' => false,
+                ],
+            ],
+        ]);
+
+        $generator = new OpenApiGenerator(schemaCompiler: $compiler);
+        $spec = $generator->generate();
+        $schemas = TestApiHarness::arr(TestApiHarness::arr($spec['components'])['schemas']);
+
+        foreach ($schemas as $schemaName => $schema) {
+            self::assertIsArray($schema);
+            $this->assertSchemaPropertyKeysAreSnakeCase($schema, 'components.schemas.' . (string) $schemaName);
+        }
+    }
+
+    /**
+     * @param array<array-key, mixed> $schema
+     */
+    private function assertSchemaPropertyKeysAreSnakeCase(array $schema, string $path): void
+    {
+        if (isset($schema['properties']) && is_array($schema['properties'])) {
+            foreach ($schema['properties'] as $propName => $propSchema) {
+                $propKey = (string) $propName;
+                self::assertMatchesRegularExpression(
+                    '/\A[a-z][a-z0-9_]*\z/',
+                    $propKey,
+                    sprintf('Property "%s" at %s.properties must be snake_case.', $propKey, $path),
+                );
+                if (is_array($propSchema)) {
+                    $this->assertSchemaPropertyKeysAreSnakeCase($propSchema, sprintf('%s.properties.%s', $path, $propKey));
+                }
+            }
+        }
+
+        if (isset($schema['required']) && is_array($schema['required'])) {
+            foreach ($schema['required'] as $reqName) {
+                if (is_string($reqName)) {
+                    self::assertMatchesRegularExpression(
+                        '/\A[a-z][a-z0-9_]*\z/',
+                        $reqName,
+                        sprintf('Required entry "%s" at %s.required must be snake_case.', $reqName, $path),
+                    );
+                }
+            }
+        }
+
+        if (isset($schema['items']) && is_array($schema['items'])) {
+            $this->assertSchemaPropertyKeysAreSnakeCase($schema['items'], $path . '.items');
+        }
+
+        if (isset($schema['additionalProperties']) && is_array($schema['additionalProperties'])) {
+            $this->assertSchemaPropertyKeysAreSnakeCase($schema['additionalProperties'], $path . '.additionalProperties');
+        }
+
+        foreach (['oneOf', 'anyOf', 'allOf'] as $combinator) {
+            if (isset($schema[$combinator]) && is_array($schema[$combinator])) {
+                foreach ($schema[$combinator] as $index => $branch) {
+                    if (is_array($branch)) {
+                        $this->assertSchemaPropertyKeysAreSnakeCase($branch, sprintf('%s.%s.%s', $path, $combinator, (string) $index));
+                    }
+                }
+            }
+        }
     }
 
     /**

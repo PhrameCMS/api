@@ -456,6 +456,9 @@ final class OpenApiAndModuleTest extends TestCase
             $response = $httpKernel->handle($psr17->createServerRequest('OPTIONS', $expected['requestPath']));
             self::assertSame(405, $response->getStatusCode(), $routeName);
             self::assertSame($expected['allow'], $response->getHeaderLine('Allow'), $routeName);
+            $problem = TestApiHarness::decodeJson($response);
+            self::assertSame(explode(', ', $expected['allow']), $problem['allowed_methods'], $routeName);
+            self::assertArrayNotHasKey('allowedMethods', $problem, $routeName);
         }
     }
 }

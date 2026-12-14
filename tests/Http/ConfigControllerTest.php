@@ -39,14 +39,16 @@ final class ConfigControllerTest extends TestCase
         self::assertSame(200, $dryPut->getStatusCode());
         self::assertSame('application/vnd.api+json', $dryPut->getHeaderLine('Content-Type'));
         $dryPutMeta = TestApiHarness::arr(TestApiHarness::decodeJson($dryPut)['meta']);
-        self::assertTrue($dryPutMeta['dryRun']);
+        self::assertTrue($dryPutMeta['dry_run']);
+        self::assertArrayNotHasKey('dryRun', $dryPutMeta);
         self::assertTrue($dryPutMeta['changed']);
-        self::assertNull($dryPutMeta['snapshotId']);
+        self::assertNull($dryPutMeta['snapshot_id']);
+        self::assertArrayNotHasKey('snapshotId', $dryPutMeta);
 
         // Confirm config still does not exist
         self::assertSame(404, $harness->request('GET', '/api/v1/config/site.settings', $readerToken)->getStatusCode());
 
-        // 3. Live PUT (flat wrapper) -> 200 with snapshotId
+        // 3. Live PUT (flat wrapper) -> 200 with snapshot_id
         $livePut = $harness->request(
             'PUT',
             '/api/v1/config/site.settings',
@@ -58,9 +60,11 @@ final class ConfigControllerTest extends TestCase
         );
         self::assertSame(200, $livePut->getStatusCode());
         $livePutMeta = TestApiHarness::arr(TestApiHarness::decodeJson($livePut)['meta']);
-        self::assertFalse($livePutMeta['dryRun']);
+        self::assertFalse($livePutMeta['dry_run']);
+        self::assertArrayNotHasKey('dryRun', $livePutMeta);
         self::assertTrue($livePutMeta['changed']);
-        $snapshotId = TestApiHarness::str($livePutMeta['snapshotId']);
+        $snapshotId = TestApiHarness::str($livePutMeta['snapshot_id']);
+        self::assertArrayNotHasKey('snapshotId', $livePutMeta);
 
         // Second PUT with another config
         self::assertSame(200, $harness->request(
@@ -138,8 +142,11 @@ final class ConfigControllerTest extends TestCase
         );
         self::assertSame(200, $dryDelete->getStatusCode());
         $dryDeleteMeta = TestApiHarness::arr(TestApiHarness::decodeJson($dryDelete)['meta']);
-        self::assertTrue($dryDeleteMeta['dryRun']);
+        self::assertTrue($dryDeleteMeta['dry_run']);
+        self::assertArrayNotHasKey('dryRun', $dryDeleteMeta);
         self::assertFalse($dryDeleteMeta['deleted']);
+        self::assertNull($dryDeleteMeta['snapshot_id']);
+        self::assertArrayNotHasKey('snapshotId', $dryDeleteMeta);
         self::assertSame(200, $harness->request('GET', '/api/v1/config/site.theme', $readerToken)->getStatusCode());
 
         $dryDeleteWithReasonQuery = $harness->request(
@@ -149,7 +156,7 @@ final class ConfigControllerTest extends TestCase
         );
         self::assertSame(200, $dryDeleteWithReasonQuery->getStatusCode());
         $dryDeleteQueryMeta = TestApiHarness::arr(TestApiHarness::decodeJson($dryDeleteWithReasonQuery)['meta']);
-        self::assertTrue($dryDeleteQueryMeta['dryRun']);
+        self::assertTrue($dryDeleteQueryMeta['dry_run']);
         self::assertFalse($dryDeleteQueryMeta['deleted']);
         self::assertSame(200, $harness->request('GET', '/api/v1/config/site.theme', $readerToken)->getStatusCode());
 
@@ -160,8 +167,10 @@ final class ConfigControllerTest extends TestCase
         );
         self::assertSame(200, $liveDelete->getStatusCode());
         $liveDeleteMeta = TestApiHarness::arr(TestApiHarness::decodeJson($liveDelete)['meta']);
+        self::assertFalse($liveDeleteMeta['dry_run']);
         self::assertTrue($liveDeleteMeta['deleted']);
-        $deleteSnapshotId = TestApiHarness::str($liveDeleteMeta['snapshotId']);
+        $deleteSnapshotId = TestApiHarness::str($liveDeleteMeta['snapshot_id']);
+        self::assertArrayNotHasKey('snapshotId', $liveDeleteMeta);
         $configManager = $harness->kernel->container()->get(ConfigManager::class);
         self::assertInstanceOf(ConfigManager::class, $configManager);
         $deleteSnapshot = $configManager->getSnapshot($deleteSnapshotId);
@@ -423,7 +432,7 @@ final class ConfigControllerTest extends TestCase
         self::assertSame(200, $response->getStatusCode());
         $meta = TestApiHarness::arr(TestApiHarness::decodeJson($response)['meta']);
         self::assertTrue($meta['deleted']);
-        $snapshotId = TestApiHarness::str($meta['snapshotId']);
+        $snapshotId = TestApiHarness::str($meta['snapshot_id']);
 
         $configManager = $harness->kernel->container()->get(ConfigManager::class);
         self::assertInstanceOf(ConfigManager::class, $configManager);

@@ -143,8 +143,8 @@ final readonly class ConfigController
                     ),
                     meta: [
                         'changed' => $result->data['changed'] ?? false,
-                        'dryRun' => $result->dryRun,
-                        'snapshotId' => $result->data['snapshot_id'] ?? null,
+                        'dry_run' => $result->dryRun,
+                        'snapshot_id' => $result->data['snapshot_id'] ?? null,
                         'diff' => $result->data['diff'] ?? null,
                     ],
                     links: ['self' => $request->getUri()->getPath()],
@@ -195,8 +195,8 @@ final readonly class ConfigController
                     meta: [
                         'name' => $result->data['name'] ?? $name,
                         'deleted' => !$result->dryRun && (($result->data['deleted'] ?? false) === true),
-                        'dryRun' => $result->dryRun,
-                        'snapshotId' => $result->data['snapshot_id'] ?? null,
+                        'dry_run' => $result->dryRun,
+                        'snapshot_id' => $result->data['snapshot_id'] ?? null,
                         'diff' => $result->data['diff'] ?? null,
                     ],
                 ),

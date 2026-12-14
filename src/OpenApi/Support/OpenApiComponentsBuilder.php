@@ -46,6 +46,17 @@ final readonly class OpenApiComponentsBuilder
                             'additionalProperties' => true,
                         ],
                     ],
+                    'errors_by_path' => [
+                        'type' => 'object',
+                        'additionalProperties' => [
+                            'type' => 'array',
+                            'items' => ['type' => 'string'],
+                        ],
+                    ],
+                    'allowed_methods' => [
+                        'type' => 'array',
+                        'items' => ['type' => 'string'],
+                    ],
                 ],
                 'additionalProperties' => true,
             ],
@@ -217,10 +228,10 @@ final readonly class OpenApiComponentsBuilder
                 'type' => 'string',
                 'enum' => WorkflowState::values(),
             ],
-            'createdAt' => ['type' => 'string', 'format' => 'date-time'],
-            'updatedAt' => ['type' => 'string', 'format' => 'date-time'],
-            'createdBy' => ['type' => 'string'],
-            'updatedBy' => ['type' => 'string'],
+            'created_at' => ['type' => 'string', 'format' => 'date-time'],
+            'updated_at' => ['type' => 'string', 'format' => 'date-time'],
+            'created_by' => ['type' => 'string'],
+            'updated_by' => ['type' => 'string'],
         ]);
 
         $resourceAttributesSchema = [
@@ -247,8 +258,8 @@ final readonly class OpenApiComponentsBuilder
                 'meta' => [
                     'type' => 'object',
                     'properties' => [
-                        'revisionId' => ['type' => 'string'],
-                        'displayLabel' => ['type' => 'string'],
+                        'revision_id' => ['type' => 'string'],
+                        'display_label' => ['type' => 'string'],
                     ],
                     'additionalProperties' => true,
                 ],

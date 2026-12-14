@@ -15,6 +15,7 @@ use PhrameCms\Api\Query\ApiQuery;
 use PhrameCms\Api\Query\QueryParser;
 use PhrameCms\Api\Serializer\ResourceSerializer;
 use PhrameCms\Core\Audit\NullAuditLogger;
+use PhrameCms\Core\Contract\ActorInterface;
 use PhrameCms\Core\Contract\OperationInterface;
 use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Exception\AuthorizationException;
@@ -87,7 +88,8 @@ final class ContentControllerTest extends TestCase
         $dryAfter = TestApiHarness::arr($dryDiff['after']);
         $dryAfterFields = TestApiHarness::arr($dryAfter['fields']);
         self::assertSame('art_dry', $dryData['id']);
-        self::assertTrue($dryMeta['dryRun']);
+        self::assertTrue($dryMeta['dry_run']);
+        self::assertArrayNotHasKey('dryRun', $dryMeta);
         self::assertNull($dryDiff['before']);
         self::assertSame('Dry Run Post', $dryAfterFields['title']);
 
@@ -132,7 +134,8 @@ final class ContentControllerTest extends TestCase
         );
         self::assertSame('First Article', $createdAttrs['title']);
         self::assertSame('draft', $createdAttrs['state']);
-        self::assertFalse($createdMeta['dryRun']);
+        self::assertFalse($createdMeta['dry_run']);
+        self::assertArrayNotHasKey('dryRun', $createdMeta);
 
         // Verify correlationId landed in AuditRecord
         $audits = $harness->auditRepository->recent(limit: 10, operation: 'entity.create');
@@ -181,7 +184,9 @@ final class ContentControllerTest extends TestCase
         );
         self::assertSame(200, $dryPatch->getStatusCode());
         $dryPatchJson = TestApiHarness::decodeJson($dryPatch);
-        self::assertTrue(TestApiHarness::arr($dryPatchJson['meta'])['dryRun']);
+        $dryPatchMeta = TestApiHarness::arr($dryPatchJson['meta']);
+        self::assertTrue($dryPatchMeta['dry_run']);
+        self::assertArrayNotHasKey('dryRun', $dryPatchMeta);
         self::assertSame(
             'Should Not Save',
             TestApiHarness::arr(TestApiHarness::arr($dryPatchJson['data'])['attributes'])['title'],
@@ -208,7 +213,9 @@ final class ContentControllerTest extends TestCase
         );
         self::assertSame(200, $livePatch->getStatusCode());
         $livePatchJson = TestApiHarness::decodeJson($livePatch);
-        self::assertFalse(TestApiHarness::arr($livePatchJson['meta'])['dryRun']);
+        $livePatchMeta = TestApiHarness::arr($livePatchJson['meta']);
+        self::assertFalse($livePatchMeta['dry_run']);
+        self::assertArrayNotHasKey('dryRun', $livePatchMeta);
         self::assertSame(
             'Updated Article',
             TestApiHarness::arr(TestApiHarness::arr($livePatchJson['data'])['attributes'])['title'],
@@ -223,7 +230,9 @@ final class ContentControllerTest extends TestCase
         );
         self::assertSame(200, $dryTransition->getStatusCode());
         $dryTransitionJson = TestApiHarness::decodeJson($dryTransition);
-        self::assertTrue(TestApiHarness::arr($dryTransitionJson['meta'])['dryRun']);
+        $dryTransitionMeta = TestApiHarness::arr($dryTransitionJson['meta']);
+        self::assertTrue($dryTransitionMeta['dry_run']);
+        self::assertArrayNotHasKey('dryRun', $dryTransitionMeta);
         self::assertSame(
             'published',
             TestApiHarness::arr(TestApiHarness::arr($dryTransitionJson['data'])['attributes'])['state'],
@@ -272,9 +281,25 @@ final class ContentControllerTest extends TestCase
         self::assertSame(200, $revRes->getStatusCode());
         $revJson = TestApiHarness::decodeJson($revRes);
         $revData = TestApiHarness::arr($revJson['data']);
-        self::assertSame(4, TestApiHarness::arr($revJson['meta'])['count']);
-        self::assertSame('entity-revision', TestApiHarness::arr($revData[0])['type']);
-        self::assertSame('archived', TestApiHarness::arr(TestApiHarness::arr($revData[0])['attributes'])['state']);
+        $revMeta = TestApiHarness::arr($revJson['meta']);
+        self::assertSame($articleId, $revMeta['entity_id']);
+        self::assertArrayNotHasKey('entityId', $revMeta);
+        self::assertSame(4, $revMeta['count']);
+        $latestRev = TestApiHarness::arr($revData[0]);
+        $latestRevAttrs = TestApiHarness::arr($latestRev['attributes']);
+        self::assertSame('entity-revision', $latestRev['type']);
+        self::assertIsString($latestRev['id']);
+        self::assertNotSame('', $latestRev['id']);
+        self::assertArrayNotHasKey('revision_id', $latestRevAttrs);
+        self::assertArrayNotHasKey('revisionId', $latestRevAttrs);
+        self::assertSame($articleId, $latestRevAttrs['entity_id']);
+        self::assertSame('node', $latestRevAttrs['entity_type']);
+        self::assertSame('article', $latestRevAttrs['bundle']);
+        self::assertArrayHasKey('log_message', $latestRevAttrs);
+        self::assertArrayHasKey('actor_id', $latestRevAttrs);
+        self::assertArrayHasKey('actor_type', $latestRevAttrs);
+        self::assertArrayHasKey('created_at', $latestRevAttrs);
+        self::assertSame('archived', $latestRevAttrs['state']);
         self::assertSame('draft', TestApiHarness::arr(TestApiHarness::arr($revData[3])['attributes'])['state']);
 
         // Wrong bundle on revisions -> 404
@@ -325,7 +350,8 @@ final class ContentControllerTest extends TestCase
         );
         self::assertSame(200, $dryDelete->getStatusCode());
         $dryDeleteMeta = TestApiHarness::arr(TestApiHarness::decodeJson($dryDelete)['meta']);
-        self::assertTrue($dryDeleteMeta['dryRun']);
+        self::assertTrue($dryDeleteMeta['dry_run']);
+        self::assertArrayNotHasKey('dryRun', $dryDeleteMeta);
         self::assertFalse($dryDeleteMeta['deleted']);
         self::assertSame(200, $harness->request('GET', '/api/v1/content/node/article/' . $articleId, $editorToken)->getStatusCode());
 
@@ -657,7 +683,7 @@ final class ContentControllerTest extends TestCase
 
         $adminToken = $harness->issueToken('display_label_admin', ['*']);
 
-        // 1. POST create person -> meta.displayLabel reflects composite template
+        // 1. POST create person -> meta.display_label reflects composite template
         $personCreate = $harness->request('POST', '/api/v1/content/profile/person', $adminToken, [
             'data' => [
                 'type' => 'profile--person',
@@ -670,9 +696,13 @@ final class ContentControllerTest extends TestCase
         ]);
         self::assertSame(201, $personCreate->getStatusCode());
         $personData = TestApiHarness::arr(TestApiHarness::decodeJson($personCreate)['data']);
-        self::assertSame('Ada Lovelace', TestApiHarness::arr($personData['meta'])['displayLabel']);
+        $personMeta = TestApiHarness::arr($personData['meta']);
+        self::assertSame('Ada Lovelace', $personMeta['display_label']);
+        self::assertArrayHasKey('revision_id', $personMeta);
+        self::assertArrayNotHasKey('displayLabel', $personMeta);
+        self::assertArrayNotHasKey('revisionId', $personMeta);
 
-        // 2. POST create article referencing person_ada -> meta.displayLabel resolves composite template
+        // 2. POST create article referencing person_ada -> meta.display_label resolves composite template
         $articleCreate = $harness->request('POST', '/api/v1/content/node/article', $adminToken, [
             'data' => [
                 'type' => 'node--article',
@@ -688,9 +718,9 @@ final class ContentControllerTest extends TestCase
         ]);
         self::assertSame(201, $articleCreate->getStatusCode());
         $articleCreateData = TestApiHarness::arr(TestApiHarness::decodeJson($articleCreate)['data']);
-        self::assertSame('Analytical Engine (draft)', TestApiHarness::arr($articleCreateData['meta'])['displayLabel']);
+        self::assertSame('Analytical Engine (draft)', TestApiHarness::arr($articleCreateData['meta'])['display_label']);
 
-        // 3. GET single with ?include=author and sparse fieldsets -> both primary and included preserve meta.displayLabel
+        // 3. GET single with ?include=author and sparse fieldsets -> both primary and included preserve meta.display_label
         $getSingle = $harness->request(
             'GET',
             '/api/v1/content/node/article/art_ada?include=author&fields[node--article]=slug&fields[profile--person]=first_name',
@@ -701,13 +731,13 @@ final class ContentControllerTest extends TestCase
         $singleData = TestApiHarness::arr($getSingleJson['data']);
         $singleIncluded = TestApiHarness::arr($getSingleJson['included']);
         self::assertSame(['slug' => 'analytical-engine'], $singleData['attributes']);
-        self::assertSame('Analytical Engine (draft)', TestApiHarness::arr($singleData['meta'])['displayLabel']);
+        self::assertSame('Analytical Engine (draft)', TestApiHarness::arr($singleData['meta'])['display_label']);
         self::assertCount(1, $singleIncluded);
         $includedPerson = TestApiHarness::arr($singleIncluded[0]);
         self::assertSame(['first_name' => 'Ada'], $includedPerson['attributes']);
-        self::assertSame('Ada Lovelace', TestApiHarness::arr($includedPerson['meta'])['displayLabel']);
+        self::assertSame('Ada Lovelace', TestApiHarness::arr($includedPerson['meta'])['display_label']);
 
-        // 4. GET collection with ?include=author and sparse fieldsets -> both primary and included preserve meta.displayLabel
+        // 4. GET collection with ?include=author and sparse fieldsets -> both primary and included preserve meta.display_label
         $getList = $harness->request(
             'GET',
             '/api/v1/content/node/article?include=author&fields[node--article]=slug&fields[profile--person]=last_name',
@@ -720,13 +750,13 @@ final class ContentControllerTest extends TestCase
         self::assertCount(1, $listData);
         $listItem = TestApiHarness::arr($listData[0]);
         self::assertSame(['slug' => 'analytical-engine'], $listItem['attributes']);
-        self::assertSame('Analytical Engine (draft)', TestApiHarness::arr($listItem['meta'])['displayLabel']);
+        self::assertSame('Analytical Engine (draft)', TestApiHarness::arr($listItem['meta'])['display_label']);
         self::assertCount(1, $listIncluded);
         $listIncludedPerson = TestApiHarness::arr($listIncluded[0]);
         self::assertSame(['last_name' => 'Lovelace'], $listIncludedPerson['attributes']);
-        self::assertSame('Ada Lovelace', TestApiHarness::arr($listIncludedPerson['meta'])['displayLabel']);
+        self::assertSame('Ada Lovelace', TestApiHarness::arr($listIncludedPerson['meta'])['display_label']);
 
-        // 5. PATCH updates fields -> meta.displayLabel reflects updated composite label
+        // 5. PATCH updates fields -> meta.display_label reflects updated composite label
         $patchRes = $harness->request('PATCH', '/api/v1/content/node/article/art_ada', $adminToken, [
             'data' => [
                 'type' => 'node--article',
@@ -736,15 +766,15 @@ final class ContentControllerTest extends TestCase
         ]);
         self::assertSame(200, $patchRes->getStatusCode());
         $patchData = TestApiHarness::arr(TestApiHarness::decodeJson($patchRes)['data']);
-        self::assertSame('Notes on Engine (draft)', TestApiHarness::arr($patchData['meta'])['displayLabel']);
+        self::assertSame('Notes on Engine (draft)', TestApiHarness::arr($patchData['meta'])['display_label']);
 
-        // 6. POST .../transitions -> meta.displayLabel reflects updated workflow state
+        // 6. POST .../transitions -> meta.display_label reflects updated workflow state
         $transitionRes = $harness->request('POST', '/api/v1/content/node/article/art_ada/transitions', $adminToken, [
             'state' => 'published',
         ]);
         self::assertSame(200, $transitionRes->getStatusCode());
         $transitionData = TestApiHarness::arr(TestApiHarness::decodeJson($transitionRes)['data']);
-        self::assertSame('Notes on Engine (published)', TestApiHarness::arr($transitionData['meta'])['displayLabel']);
+        self::assertSame('Notes on Engine (published)', TestApiHarness::arr($transitionData['meta'])['display_label']);
     }
 
     public function testMutationEndpointsReturn404WithZeroMutationOnEntityTypeOrBundleMismatch(): void
@@ -921,21 +951,21 @@ final class ContentControllerTest extends TestCase
             'fields' => ['title' => 'Write Only Dry'],
         ]);
         self::assertSame(200, $dryPatch->getStatusCode());
-        self::assertTrue(TestApiHarness::arr(TestApiHarness::decodeJson($dryPatch)['meta'])['dryRun']);
+        self::assertTrue(TestApiHarness::arr(TestApiHarness::decodeJson($dryPatch)['meta'])['dry_run']);
 
         $livePatch = $harness->request('PATCH', '/api/v1/content/node/article/' . $targetId, $updateOnlyToken, [
             'fields' => ['title' => 'Write Only Updated'],
         ]);
         self::assertSame(200, $livePatch->getStatusCode());
         $livePatchJson = TestApiHarness::decodeJson($livePatch);
-        self::assertFalse(TestApiHarness::arr($livePatchJson['meta'])['dryRun']);
+        self::assertFalse(TestApiHarness::arr($livePatchJson['meta'])['dry_run']);
         self::assertSame('Write Only Updated', TestApiHarness::arr(TestApiHarness::arr($livePatchJson['data'])['attributes'])['title']);
 
         $dryReview = $harness->request('POST', '/api/v1/content/node/article/' . $targetId . '/transitions?dry_run=true', $updateOnlyToken, [
             'state' => 'in_review',
         ]);
         self::assertSame(200, $dryReview->getStatusCode());
-        self::assertTrue(TestApiHarness::arr(TestApiHarness::decodeJson($dryReview)['meta'])['dryRun']);
+        self::assertTrue(TestApiHarness::arr(TestApiHarness::decodeJson($dryReview)['meta'])['dry_run']);
 
         $liveReview = $harness->request('POST', '/api/v1/content/node/article/' . $targetId . '/transitions', $updateOnlyToken, [
             'state' => 'in_review',
@@ -948,27 +978,27 @@ final class ContentControllerTest extends TestCase
             'state' => 'published',
         ]);
         self::assertSame(200, $dryPublish->getStatusCode());
-        self::assertTrue(TestApiHarness::arr(TestApiHarness::decodeJson($dryPublish)['meta'])['dryRun']);
+        self::assertTrue(TestApiHarness::arr(TestApiHarness::decodeJson($dryPublish)['meta'])['dry_run']);
 
         $livePublish = $harness->request('POST', '/api/v1/content/node/article/' . $targetId . '/transitions', $publishOnlyToken, [
             'state' => 'published',
         ]);
         self::assertSame(200, $livePublish->getStatusCode());
         $livePublishJson = TestApiHarness::decodeJson($livePublish);
-        self::assertFalse(TestApiHarness::arr($livePublishJson['meta'])['dryRun']);
+        self::assertFalse(TestApiHarness::arr($livePublishJson['meta'])['dry_run']);
         self::assertSame('published', TestApiHarness::arr(TestApiHarness::arr($livePublishJson['data'])['attributes'])['state']);
 
         // 3. Delete-only actor: dry-run & live DELETE
         $dryDelete = $harness->request('DELETE', '/api/v1/content/node/article/' . $targetId . '?dry_run=true', $deleteOnlyToken);
         self::assertSame(200, $dryDelete->getStatusCode());
         $dryDeleteMeta = TestApiHarness::arr(TestApiHarness::decodeJson($dryDelete)['meta']);
-        self::assertTrue($dryDeleteMeta['dryRun']);
+        self::assertTrue($dryDeleteMeta['dry_run']);
         self::assertFalse($dryDeleteMeta['deleted']);
 
         $liveDelete = $harness->request('DELETE', '/api/v1/content/node/article/' . $targetId, $deleteOnlyToken);
         self::assertSame(200, $liveDelete->getStatusCode());
         $liveDeleteMeta = TestApiHarness::arr(TestApiHarness::decodeJson($liveDelete)['meta']);
-        self::assertFalse($liveDeleteMeta['dryRun']);
+        self::assertFalse($liveDeleteMeta['dry_run']);
         self::assertTrue($liveDeleteMeta['deleted']);
 
         self::assertSame(404, $harness->request('GET', '/api/v1/content/node/article/' . $targetId, $adminToken)->getStatusCode());
@@ -1118,7 +1148,7 @@ final class ContentControllerTest extends TestCase
         ]);
         self::assertSame(200, $dryTransitionRes->getStatusCode());
         $dryTransitionMeta = TestApiHarness::arr(TestApiHarness::decodeJson($dryTransitionRes)['meta']);
-        self::assertTrue($dryTransitionMeta['dryRun']);
+        self::assertTrue($dryTransitionMeta['dry_run']);
         $dryTransitionDiff = TestApiHarness::arr($dryTransitionMeta['diff']);
         self::assertArrayNotHasKey('secret_note', TestApiHarness::arr(TestApiHarness::arr($dryTransitionDiff['before'])['fields']));
         self::assertArrayNotHasKey('secret_note', TestApiHarness::arr(TestApiHarness::arr($dryTransitionDiff['after'])['fields']));
@@ -1418,7 +1448,7 @@ final class ContentControllerTest extends TestCase
         $revisionsRes = $harness->request('GET', '/api/v1/content/node/article/art_rel_1/revisions', $adminToken);
         self::assertSame(200, $revisionsRes->getStatusCode());
         $logMessages = array_map(
-            static fn(mixed $rev): mixed => TestApiHarness::arr(TestApiHarness::arr($rev)['attributes'])['logMessage'] ?? null,
+            static fn(mixed $rev): mixed => TestApiHarness::arr(TestApiHarness::arr($rev)['attributes'])['log_message'] ?? null,
             TestApiHarness::arr(TestApiHarness::decodeJson($revisionsRes)['data']),
         );
         self::assertSame(['CamelCase log message', 'Combined patch log', 'Initial create log'], $logMessages);
@@ -1828,6 +1858,77 @@ final class ContentControllerTest extends TestCase
         self::assertSame([], $included);
         // 65-char ID was never passed to operationBus; invalid_ref was attempted once and cached as null
         self::assertSame(['bad_id_triggers_validation'], $stubGetOp->calls);
+    }
+
+    public function testBundlePolicyChecksPassSnakeCaseContextKeys(): void
+    {
+        $harness = new TestApiHarness();
+        $this->seedContentSchema($harness);
+
+        $ctx = $this->adminContext('seed-policy-ctx');
+        $harness->operationBus->execute(new OperationRequest('entity.create', [
+            'entity_type' => 'node',
+            'bundle' => 'article',
+            'id' => 'art_policy_ctx',
+            'state' => 'published',
+            'fields' => ['title' => 'Policy Context', 'slug' => 'policy-context'],
+        ], $ctx));
+
+        $recordingPolicy = new class implements PolicyEnforcerInterface {
+            /** @var list<array{operation: string, permissions: list<string>, context: array<string, mixed>}> */
+            public array $calls = [];
+
+            public function assertAllowed(
+                ActorInterface $actor,
+                string $operation,
+                array $requiredPermissions,
+                array $context = [],
+            ): void {
+                $this->calls[] = [
+                    'operation' => $operation,
+                    'permissions' => $requiredPermissions,
+                    'context' => $context,
+                ];
+            }
+        };
+
+        $responder = $harness->kernel->container()->get(ApiResponder::class);
+        self::assertInstanceOf(ApiResponder::class, $responder);
+
+        $controller = new ContentController(
+            operationBus: $harness->operationBus,
+            queryParser: new QueryParser(),
+            serializer: new ResourceSerializer(),
+            responder: $responder,
+            policyEnforcer: $recordingPolicy,
+        );
+
+        $baseReq = $harness->psr17
+            ->createServerRequest('GET', '/api/v1/content/node/article/art_policy_ctx')
+            ->withAttribute(HttpKernel::ROUTE_PARAMS_ATTRIBUTE, [
+                'entity_type' => 'node',
+                'bundle' => 'article',
+                'id' => 'art_policy_ctx',
+            ])
+            ->withAttribute(ApiResponder::ACTOR_ATTRIBUTE, TestApiHarness::systemActor())
+            ->withHeader('X-Correlation-Id', 'corr-policy-1');
+
+        self::assertSame(200, $controller->get($baseReq)->getStatusCode());
+        self::assertSame(200, $controller->revisions($baseReq)->getStatusCode());
+
+        self::assertCount(2, $recordingPolicy->calls);
+        self::assertSame([
+            'entity_type' => 'node',
+            'bundle' => 'article',
+            'dry_run' => false,
+            'correlation_id' => 'corr-policy-1',
+        ], $recordingPolicy->calls[0]['context']);
+        self::assertSame([
+            'entity_type' => 'node',
+            'bundle' => 'article',
+            'dry_run' => false,
+            'correlation_id' => 'corr-policy-1',
+        ], $recordingPolicy->calls[1]['context']);
     }
 
     private function seedAlternativeScopeBundles(TestApiHarness $harness): void
