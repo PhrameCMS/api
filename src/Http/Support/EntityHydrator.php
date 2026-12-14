@@ -22,14 +22,14 @@ final class EntityHydrator
     public static function hydrateRecord(array $data): EntityRecord
     {
         $id = self::requireString($data, 'id');
-        $entityType = self::requireString($data, 'entityType');
+        $entityType = self::requireString($data, 'entity_type');
         $bundle = self::requireString($data, 'bundle');
-        $revisionId = self::requireString($data, 'revisionId');
+        $revisionId = self::requireString($data, 'revision_id');
         $stateRaw = self::requireString($data, 'state');
-        $createdAtRaw = self::requireString($data, 'createdAt');
-        $updatedAtRaw = self::requireString($data, 'updatedAt');
-        $createdBy = self::requireString($data, 'createdBy');
-        $updatedBy = self::requireString($data, 'updatedBy');
+        $createdAtRaw = self::requireString($data, 'created_at');
+        $updatedAtRaw = self::requireString($data, 'updated_at');
+        $createdBy = self::requireString($data, 'created_by');
+        $updatedBy = self::requireString($data, 'updated_by');
 
         $rawFields = $data['fields'] ?? null;
         if (!is_array($rawFields)) {
@@ -54,9 +54,9 @@ final class EntityHydrator
             throw new RuntimeException(sprintf('Serialized entity "%s" has invalid timestamp.', $id), 0, $e);
         }
 
-        $displayLabel = $data['displayLabel'] ?? null;
+        $displayLabel = $data['display_label'] ?? null;
         if ($displayLabel !== null && !is_string($displayLabel)) {
-            throw new RuntimeException('Serialized entity field "displayLabel" must be a string.');
+            throw new RuntimeException('Serialized entity field "display_label" must be a string.');
         }
 
         return new EntityRecord(

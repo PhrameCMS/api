@@ -36,14 +36,14 @@ final class ResourceSerializerTest extends TestCase
             'title' => 'Hello World',
             'slug' => 'hello-world',
             'state' => 'published',
-            'createdAt' => '2026-11-23T12:00:00+00:00',
-            'updatedAt' => '2026-11-23T12:30:00+00:00',
-            'createdBy' => 'usr_1',
-            'updatedBy' => 'usr_2',
+            'created_at' => '2026-11-23T12:00:00+00:00',
+            'updated_at' => '2026-11-23T12:30:00+00:00',
+            'created_by' => 'usr_1',
+            'updated_by' => 'usr_2',
         ], $full->attributes);
         self::assertSame([
-            'revisionId' => 'rev_1',
-            'displayLabel' => 'Hello World',
+            'revision_id' => 'rev_1',
+            'display_label' => 'Hello World',
         ], $full->meta);
 
         $sparse = $serializer->serializeEntity($entity, ['title', 'state']);
@@ -52,8 +52,8 @@ final class ResourceSerializerTest extends TestCase
             'state' => 'published',
         ], $sparse->attributes);
         self::assertSame([
-            'revisionId' => 'rev_1',
-            'displayLabel' => 'Hello World',
+            'revision_id' => 'rev_1',
+            'display_label' => 'Hello World',
         ], $sparse->meta);
     }
 
@@ -70,7 +70,7 @@ final class ResourceSerializerTest extends TestCase
                 'first_name' => 'Ada',
                 'last_name' => 'Lovelace',
                 'slug' => 'ada-lovelace',
-                'displayLabel' => 'User-defined attribute value',
+                'display_label' => 'User-defined attribute value',
             ],
             createdAt: new DateTimeImmutable('2026-11-25T10:00:00+00:00'),
             updatedAt: new DateTimeImmutable('2026-11-25T10:30:00+00:00'),
@@ -80,17 +80,17 @@ final class ResourceSerializerTest extends TestCase
         );
 
         $full = $serializer->serializeEntity($entity);
-        self::assertSame('User-defined attribute value', $full->attributes['displayLabel']);
+        self::assertSame('User-defined attribute value', $full->attributes['display_label']);
         self::assertSame([
-            'revisionId' => 'rev_9',
-            'displayLabel' => 'Ada Lovelace',
+            'revision_id' => 'rev_9',
+            'display_label' => 'Ada Lovelace',
         ], $full->meta);
 
         $sparse = $serializer->serializeEntity($entity, ['slug']);
         self::assertSame(['slug' => 'ada-lovelace'], $sparse->attributes);
         self::assertSame([
-            'revisionId' => 'rev_9',
-            'displayLabel' => 'Ada Lovelace',
+            'revision_id' => 'rev_9',
+            'display_label' => 'Ada Lovelace',
         ], $sparse->meta);
     }
 
@@ -162,11 +162,11 @@ final class ResourceSerializerTest extends TestCase
             $document->links['last'],
         );
 
-        // Default serializeCollection() uses publicView: false and retains createdBy/updatedBy
+        // Default serializeCollection() uses publicView: false and retains created_by/updated_by
         $defaultAuthDoc = $serializer->serializeCollection($page, '/api/v1/content/content/article', new ApiQuery());
         self::assertIsArray($defaultAuthDoc->data);
-        self::assertSame('usr_1', $defaultAuthDoc->data[0]->attributes['createdBy']);
-        self::assertSame('usr_2', $defaultAuthDoc->data[0]->attributes['updatedBy']);
+        self::assertSame('usr_1', $defaultAuthDoc->data[0]->attributes['created_by']);
+        self::assertSame('usr_2', $defaultAuthDoc->data[0]->attributes['updated_by']);
     }
 
     public function testSerializesFirstLastAndEmptyCollectionLinksCorrectly(): void
@@ -270,30 +270,30 @@ final class ResourceSerializerTest extends TestCase
             updatedBy: 'usr_editor',
         );
 
-        // Authenticated view keeps createdBy/updatedBy, but strips apiVisible: false
+        // Authenticated view keeps created_by/updated_by, but strips apiVisible: false
         $authResource = $serializer->serializeEntity($entity);
         self::assertSame([
             'title' => 'Public Title',
             'state' => 'published',
-            'createdAt' => '2026-11-23T12:00:00+00:00',
-            'updatedAt' => '2026-11-23T12:30:00+00:00',
-            'createdBy' => 'usr_admin',
-            'updatedBy' => 'usr_editor',
+            'created_at' => '2026-11-23T12:00:00+00:00',
+            'updated_at' => '2026-11-23T12:30:00+00:00',
+            'created_by' => 'usr_admin',
+            'updated_by' => 'usr_editor',
         ], $authResource->attributes);
 
-        // Public view strips createdBy, updatedBy, and apiVisible: false
+        // Public view strips created_by, updated_by, and apiVisible: false
         $publicResource = $serializer->serializeEntity($entity, publicView: true);
         self::assertSame([
             'title' => 'Public Title',
             'state' => 'published',
-            'createdAt' => '2026-11-23T12:00:00+00:00',
-            'updatedAt' => '2026-11-23T12:30:00+00:00',
+            'created_at' => '2026-11-23T12:00:00+00:00',
+            'updated_at' => '2026-11-23T12:30:00+00:00',
         ], $publicResource->attributes);
 
         // Sparse fieldsets cannot revive stripped fields
         $sparsePublic = $serializer->serializeEntity(
             $entity,
-            ['title', 'secret_notes', 'createdBy', 'updatedBy'],
+            ['title', 'secret_notes', 'created_by', 'updated_by'],
             publicView: true,
         );
         self::assertSame(['title' => 'Public Title'], $sparsePublic->attributes);
@@ -308,8 +308,8 @@ final class ResourceSerializerTest extends TestCase
         );
         self::assertIsArray($collection->data);
         self::assertCount(1, $collection->data);
-        self::assertArrayNotHasKey('createdBy', $collection->data[0]->attributes);
-        self::assertArrayNotHasKey('updatedBy', $collection->data[0]->attributes);
+        self::assertArrayNotHasKey('created_by', $collection->data[0]->attributes);
+        self::assertArrayNotHasKey('updated_by', $collection->data[0]->attributes);
         self::assertArrayNotHasKey('secret_notes', $collection->data[0]->attributes);
     }
 

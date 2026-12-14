@@ -217,7 +217,7 @@ final readonly class ContentController
 
             $selfPath = sprintf('/api/v1/content/%s/%s/%s', $entityType, $bundle, rawurlencode($record->id));
             $meta = [
-                'dryRun' => $result->dryRun,
+                'dry_run' => $result->dryRun,
                 'diff' => FieldVisibility::redactDiff($result->data['diff'] ?? null, $this->schemaRegistry, $entityType, $bundle),
             ];
 
@@ -380,7 +380,7 @@ final readonly class ContentController
                 document: new JsonApiDocument(
                     data: $resource,
                     meta: [
-                        'dryRun' => $result->dryRun,
+                        'dry_run' => $result->dryRun,
                         'diff' => FieldVisibility::redactDiff($result->data['diff'] ?? null, $this->schemaRegistry, $entityType, $bundle),
                     ],
                     links: ['self' => $request->getUri()->getPath()],
@@ -422,7 +422,7 @@ final readonly class ContentController
                     meta: [
                         'id' => $result->data['id'] ?? $id,
                         'deleted' => $result->data['deleted'] ?? !$result->dryRun,
-                        'dryRun' => $result->dryRun,
+                        'dry_run' => $result->dryRun,
                         'diff' => FieldVisibility::redactDiff($result->data['diff'] ?? null, $this->schemaRegistry, $entityType, $bundle),
                     ],
                 ),
@@ -475,20 +475,20 @@ final readonly class ContentController
                     }
 
                     if ($index === 0) {
-                        $revEntityType = $revision['entityType'] ?? null;
+                        $revEntityType = $revision['entity_type'] ?? null;
                         $revBundle = $revision['bundle'] ?? null;
                         if ($revEntityType !== $entityType || $revBundle !== $bundle) {
                             throw EntityNotFoundException::forId($id);
                         }
                     }
 
-                    $revisionId = $revision['revisionId'] ?? null;
+                    $revisionId = $revision['revision_id'] ?? null;
                     if (!is_string($revisionId) || $revisionId === '') {
                         continue;
                     }
 
                     $attributes = $revision;
-                    unset($attributes['revisionId']);
+                    unset($attributes['revision_id']);
 
                     if ($hiddenFields !== [] && is_array($attributes['fields'] ?? null)) {
                         $attributes['fields'] = array_diff_key($attributes['fields'], $hiddenFields);
@@ -512,7 +512,7 @@ final readonly class ContentController
                 document: new JsonApiDocument(
                     data: $resources,
                     meta: [
-                        'entityId' => $result->data['entity_id'] ?? $id,
+                        'entity_id' => $result->data['entity_id'] ?? $id,
                         'count' => $result->data['count'] ?? count($resources),
                     ],
                     links: ['self' => $request->getUri()->getPath()],
@@ -568,7 +568,7 @@ final readonly class ContentController
                 document: new JsonApiDocument(
                     data: $resource,
                     meta: [
-                        'dryRun' => $result->dryRun,
+                        'dry_run' => $result->dryRun,
                         'diff' => FieldVisibility::redactDiff($result->data['diff'] ?? null, $this->schemaRegistry, $entityType, $bundle),
                     ],
                 ),
@@ -598,8 +598,8 @@ final readonly class ContentController
             context: [
                 'entity_type' => $entityType,
                 'bundle' => $bundle,
-                'dryRun' => $context->dryRun,
-                'correlationId' => $context->correlationId,
+                'dry_run' => $context->dryRun,
+                'correlation_id' => $context->correlationId,
             ],
         );
     }
@@ -642,8 +642,8 @@ final readonly class ContentController
         $policyContext = [
             'entity_type' => $entityType,
             'bundle' => $bundle,
-            'dryRun' => $context->dryRun,
-            'correlationId' => $context->correlationId,
+            'dry_run' => $context->dryRun,
+            'correlation_id' => $context->correlationId,
         ];
 
         try {

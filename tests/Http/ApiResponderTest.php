@@ -106,6 +106,8 @@ final class ApiResponderTest extends TestCase
         self::assertCount(1, $cfgValErrors);
         self::assertSame('name', TestApiHarness::arr($cfgValErrors[0])['path']);
         self::assertSame('required', TestApiHarness::arr($cfgValErrors[0])['keyword']);
+        self::assertSame(['name' => ['Required']], $cfgValJson['errors_by_path']);
+        self::assertArrayNotHasKey('errorsByPath', $cfgValJson);
 
         $res500 = $responder->fromThrowable(new RuntimeException('Boom'), $request);
         self::assertSame(500, $res500->getStatusCode());
@@ -201,38 +203,38 @@ final class ApiResponderTest extends TestCase
             ['id' => 123],
             [
                 'id' => 'e1',
-                'entityType' => 'node',
+                'entity_type' => 'node',
                 'bundle' => 'article',
-                'revisionId' => 'r1',
+                'revision_id' => 'r1',
                 'state' => 'draft',
-                'createdAt' => '2026-11-23T12:00:00+00:00',
-                'updatedAt' => '2026-11-23T12:00:00+00:00',
-                'createdBy' => 'u1',
-                'updatedBy' => 'u1',
+                'created_at' => '2026-11-23T12:00:00+00:00',
+                'updated_at' => '2026-11-23T12:00:00+00:00',
+                'created_by' => 'u1',
+                'updated_by' => 'u1',
                 'fields' => 'not-an-array',
             ],
             [
                 'id' => 'e1',
-                'entityType' => 'node',
+                'entity_type' => 'node',
                 'bundle' => 'article',
-                'revisionId' => 'r1',
+                'revision_id' => 'r1',
                 'state' => 'invalid_state',
-                'createdAt' => '2026-11-23T12:00:00+00:00',
-                'updatedAt' => '2026-11-23T12:00:00+00:00',
-                'createdBy' => 'u1',
-                'updatedBy' => 'u1',
+                'created_at' => '2026-11-23T12:00:00+00:00',
+                'updated_at' => '2026-11-23T12:00:00+00:00',
+                'created_by' => 'u1',
+                'updated_by' => 'u1',
                 'fields' => [],
             ],
             [
                 'id' => 'e1',
-                'entityType' => 'node',
+                'entity_type' => 'node',
                 'bundle' => 'article',
-                'revisionId' => 'r1',
+                'revision_id' => 'r1',
                 'state' => 'draft',
-                'createdAt' => 'not-a-date',
-                'updatedAt' => '2026-11-23T12:00:00+00:00',
-                'createdBy' => 'u1',
-                'updatedBy' => 'u1',
+                'created_at' => 'not-a-date',
+                'updated_at' => '2026-11-23T12:00:00+00:00',
+                'created_by' => 'u1',
+                'updated_by' => 'u1',
                 'fields' => [],
             ],
         ] as $badRecord) {

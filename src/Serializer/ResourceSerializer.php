@@ -107,13 +107,13 @@ final readonly class ResourceSerializer implements ResourceSerializerInterface
 
         $systemAttributes = [
             'state' => $entity->state->value,
-            'createdAt' => $entity->createdAt->format(DateTimeInterface::ATOM),
-            'updatedAt' => $entity->updatedAt->format(DateTimeInterface::ATOM),
+            'created_at' => $entity->createdAt->format(DateTimeInterface::ATOM),
+            'updated_at' => $entity->updatedAt->format(DateTimeInterface::ATOM),
         ];
 
         if (!$publicView) {
-            $systemAttributes['createdBy'] = $entity->createdBy;
-            $systemAttributes['updatedBy'] = $entity->updatedBy;
+            $systemAttributes['created_by'] = $entity->createdBy;
+            $systemAttributes['updated_by'] = $entity->updatedBy;
         }
 
         $attributes = array_merge($fields, $systemAttributes);
@@ -127,8 +127,8 @@ final readonly class ResourceSerializer implements ResourceSerializerInterface
             id: $entity->id,
             attributes: $attributes,
             meta: [
-                'revisionId' => $entity->revisionId,
-                'displayLabel' => $entity->displayLabel(),
+                'revision_id' => $entity->revisionId,
+                'display_label' => $entity->displayLabel(),
             ],
         );
     }

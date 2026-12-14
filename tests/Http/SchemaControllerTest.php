@@ -76,6 +76,9 @@ final class SchemaControllerTest extends TestCase
         $articleSchema = TestApiHarness::arr($articleAttrs['schema']);
         self::assertSame('entity-schema', $articleItem['type']);
         self::assertSame('node.article', $articleItem['id']);
+        self::assertSame('node', $articleAttrs['entity_type']);
+        self::assertSame('article', $articleAttrs['bundle']);
+        self::assertArrayNotHasKey('entityType', $articleAttrs);
         self::assertArrayHasKey('title', TestApiHarness::arr($articleSchema['properties']));
         self::assertSame('{title}', $articleSchema['x-phrame-label-template']);
 
@@ -87,6 +90,9 @@ final class SchemaControllerTest extends TestCase
         $bundleSchema = TestApiHarness::arr($bundleAttrs['schema']);
         self::assertSame('entity-schema', $bundleData['type']);
         self::assertSame('profile.person', $bundleData['id']);
+        self::assertSame('profile', $bundleAttrs['entity_type']);
+        self::assertSame('person', $bundleAttrs['bundle']);
+        self::assertArrayNotHasKey('entityType', $bundleAttrs);
         self::assertSame(['first_name', 'last_name'], $bundleSchema['required']);
         self::assertSame('{first_name} {last_name}', $bundleSchema['x-phrame-label-template']);
 
