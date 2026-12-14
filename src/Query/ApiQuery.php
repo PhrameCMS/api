@@ -58,9 +58,9 @@ final readonly class ApiQuery implements JsonSerializable
      *     sort: list<array{field: string, direction: 'asc'|'desc'}>,
      *     limit: int,
      *     offset: int,
-     *     sparseFields: array<string, list<string>>,
+     *     sparse_fields: array<string, list<string>>,
      *     include: list<string>,
-     *     dryRun: bool,
+     *     dry_run: bool,
      * }
      */
     public function toArray(): array
@@ -70,9 +70,9 @@ final readonly class ApiQuery implements JsonSerializable
             'sort' => $this->sort,
             'limit' => $this->limit,
             'offset' => $this->offset,
-            'sparseFields' => $this->sparseFields,
+            'sparse_fields' => $this->sparseFields,
             'include' => $this->include,
-            'dryRun' => $this->dryRun,
+            'dry_run' => $this->dryRun,
         ];
     }
 
@@ -82,9 +82,9 @@ final readonly class ApiQuery implements JsonSerializable
      *     sort: list<array{field: string, direction: 'asc'|'desc'}>,
      *     limit: int,
      *     offset: int,
-     *     sparseFields: array<string, list<string>>,
+     *     sparse_fields: array<string, list<string>>,
      *     include: list<string>,
-     *     dryRun: bool,
+     *     dry_run: bool,
      * }
      */
     public function jsonSerialize(): array

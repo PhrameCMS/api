@@ -19,9 +19,9 @@ final class ApiQueryTest extends TestCase
             'sort' => [],
             'limit' => 50,
             'offset' => 0,
-            'sparseFields' => [],
+            'sparse_fields' => [],
             'include' => [],
-            'dryRun' => false,
+            'dry_run' => false,
         ], $defaults->toArray());
         self::assertSame($defaults->toArray(), $defaults->jsonSerialize());
 
@@ -40,9 +40,9 @@ final class ApiQueryTest extends TestCase
             'sort' => [['field' => 'created_at', 'direction' => 'desc']],
             'limit' => 1,
             'offset' => 0,
-            'sparseFields' => ['article' => ['title', 'slug']],
+            'sparse_fields' => ['article' => ['title', 'slug']],
             'include' => ['author', 'tags'],
-            'dryRun' => true,
+            'dry_run' => true,
         ];
 
         self::assertSame($expected, $query->toArray());
