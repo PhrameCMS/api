@@ -20,6 +20,7 @@ final class QueryParserTest extends TestCase
         $query = $parser->parse([]);
 
         self::assertSame([], $query->filters);
+        self::assertSame([], $query->anyOf);
         self::assertSame([], $query->sort);
         self::assertSame(50, $query->limit);
         self::assertSame(0, $query->offset);
@@ -216,6 +217,16 @@ final class QueryParserTest extends TestCase
                 'path' => 'filters',
                 'message' => 'Unrecognized query parameter "filters". Use "filter[...]" instead of "filters".',
             ],
+            'any_of' => [
+                'params' => ['any_of' => [['title' => 'oak']]],
+                'path' => 'any_of',
+                'message' => 'Unrecognized query parameter "any_of". Use "filter[any_of][0][...]" instead of "any_of".',
+            ],
+            'anyOf' => [
+                'params' => ['anyOf' => [['title' => 'oak']]],
+                'path' => 'anyOf',
+                'message' => 'Unrecognized query parameter "anyOf". Use "filter[any_of][0][...]" instead of "anyOf".',
+            ],
             'unknown' => [
                 'params' => ['foo' => 'bar'],
                 'path' => 'foo',
@@ -370,6 +381,20 @@ final class QueryParserTest extends TestCase
         } catch (InvalidArgumentException $e) {
             self::assertStringContainsString('Max filter clauses', $e->getMessage());
         }
+
+        try {
+            new QueryParser(maxAnyOfBranches: 0);
+            self::fail('Expected InvalidArgumentException for maxAnyOfBranches: 0.');
+        } catch (InvalidArgumentException $e) {
+            self::assertStringContainsString('Max any_of branches', $e->getMessage());
+        }
+
+        try {
+            new QueryParser(maxAnyOfBranches: 11);
+            self::fail('Expected InvalidArgumentException for maxAnyOfBranches: 11.');
+        } catch (InvalidArgumentException $e) {
+            self::assertStringContainsString('Max any_of branches', $e->getMessage());
+        }
     }
 
     public function testEnforcesConfigurableFilterClauseCap(): void
@@ -441,6 +466,189 @@ final class QueryParserTest extends TestCase
         } catch (ValidationException $e) {
             self::assertSame('filter', $e->errors()[0]->path);
             self::assertSame('maxProperties', $e->errors()[0]->keyword);
+        }
+    }
+
+    public function testParsesBoundedAnyOfFilterGroupsAndEnforcesCapsAndBounds(): void
+    {
+        $parser = new QueryParser();
+
+        $query = $parser->parse([
+            'filter' => [
+                'state' => 'published',
+                'any_of' => [
+                    ['common_name' => ['contains' => 'oak']],
+                    ['scientific_name' => ['contains' => 'quercus'], 'tag' => ['tree', 'hardwood']],
+                ],
+            ],
+            'sort' => 'common_name',
+            'page' => ['limit' => '10', 'offset' => '5'],
+        ]);
+
+        self::assertSame(['state' => 'published'], $query->filters);
+        self::assertSame([
+            ['common_name' => ['contains' => 'oak']],
+            ['scientific_name' => ['contains' => 'quercus'], 'tag' => ['tree', 'hardwood']],
+        ], $query->anyOf);
+        self::assertSame([['field' => 'common_name', 'direction' => 'asc']], $query->sort);
+        self::assertSame(10, $query->limit);
+        self::assertSame(5, $query->offset);
+
+        // Default cap boundary: 10 branches succeeds, 11 branches fails with maxItems
+        $tenBranches = [];
+        for ($i = 0; $i < QueryParser::DEFAULT_MAX_ANY_OF_BRANCHES; $i++) {
+            $tenBranches[] = ['title' => 'item_' . $i];
+        }
+        $atDefaultCap = $parser->parse(['filter' => ['any_of' => $tenBranches]]);
+        self::assertCount(10, $atDefaultCap->anyOf);
+
+        $elevenBranches = [...$tenBranches, ['title' => 'overflow']];
+        try {
+            $parser->parse(['filter' => ['any_of' => $elevenBranches]]);
+            self::fail('Expected ValidationException when exceeding 10 any_of branches.');
+        } catch (ValidationException $e) {
+            $errors = $e->errors();
+            self::assertCount(1, $errors);
+            self::assertSame('filter.any_of', $errors[0]->path);
+            self::assertSame('maxItems', $errors[0]->keyword);
+            self::assertSame('Query parameter "filter[any_of]" supports at most 10 branches, got 11.', $errors[0]->message);
+        }
+
+        // Custom tighter cap (maxAnyOfBranches: 2)
+        $tightParser = new QueryParser(maxFilterClauses: 3, maxAnyOfBranches: 2);
+        $twoBranches = $tightParser->parse([
+            'filter' => [
+                'state' => 'published',
+                'any_of' => [
+                    ['common_name' => ['contains' => 'oak']],
+                    ['scientific_name' => ['contains' => 'oak']],
+                ],
+            ],
+        ]);
+        self::assertCount(2, $twoBranches->anyOf);
+
+        // 3 branches exceeds maxAnyOfBranches: 2
+        try {
+            $tightParser->parse([
+                'filter' => [
+                    'any_of' => [
+                        ['a' => '1'],
+                        ['b' => '2'],
+                        ['c' => '3'],
+                    ],
+                ],
+            ]);
+            self::fail('Expected ValidationException when exceeding custom maxAnyOfBranches.');
+        } catch (ValidationException $e) {
+            self::assertSame('filter.any_of', $e->errors()[0]->path);
+            self::assertSame('maxItems', $e->errors()[0]->keyword);
+        }
+
+        // Clauses inside any_of branches count toward maxFilterClauses (1 top-level + 3 inside any_of = 4 > 3)
+        try {
+            $tightParser->parse([
+                'filter' => [
+                    'state' => 'published',
+                    'any_of' => [
+                        ['created_at' => ['gte' => '2026-01-01', 'lte' => '2026-12-31']],
+                        ['title' => ['contains' => 'oak']],
+                    ],
+                ],
+            ]);
+            self::fail('Expected ValidationException when total filter + any_of clauses exceed maxFilterClauses.');
+        } catch (ValidationException $e) {
+            $errors = $e->errors();
+            self::assertCount(1, $errors);
+            self::assertSame('filter', $errors[0]->path);
+            self::assertSame('maxProperties', $errors[0]->keyword);
+            self::assertSame('Query parameter "filter" supports at most 3 filter clauses, got 4.', $errors[0]->message);
+        }
+
+        // Minimum valid constructor boundary maxAnyOfBranches: 1
+        $singleBranchParser = new QueryParser(maxAnyOfBranches: 1);
+        self::assertCount(1, $singleBranchParser->parse(['filter' => ['any_of' => [['title' => 'oak']]]])->anyOf);
+    }
+
+    public function testRejectsMalformedAndNestedAnyOfFilterGroups(): void
+    {
+        $parser = new QueryParser();
+
+        // filter[anyOf] camelCase hint (continues parsing remaining filter keys)
+        try {
+            $parser->parse(['filter' => ['anyOf' => [['title' => 'oak']], '' => 'bad']]);
+            self::fail('Expected ValidationException for filter[anyOf].');
+        } catch (ValidationException $e) {
+            $errors = $e->errors();
+            self::assertCount(2, $errors);
+            self::assertSame('filter.anyOf', $errors[0]->path);
+            self::assertSame('additionalProperties', $errors[0]->keyword);
+            self::assertSame('Unrecognized filter key "anyOf". Use "filter[any_of][0][...]" instead of "filter[anyOf]".', $errors[0]->message);
+            self::assertSame('filter', $errors[1]->path);
+            self::assertSame('key', $errors[1]->keyword);
+        }
+
+        // Non-list / scalar / associative / sparse any_of values -> type error on filter.any_of
+        foreach ([
+            'scalar' => 'oak',
+            'assoc_map' => ['title' => ['contains' => 'oak']],
+            'sparse_numeric' => [0 => ['title' => 'oak'], 2 => ['slug' => 'oak']],
+            'one_indexed' => [1 => ['title' => 'oak']],
+        ] as $label => $invalidAnyOf) {
+            try {
+                $parser->parse(['filter' => ['any_of' => $invalidAnyOf]]);
+                self::fail(sprintf('Expected ValidationException for case "%s".', $label));
+            } catch (ValidationException $e) {
+                $errors = $e->errors();
+                self::assertCount(1, $errors, $label);
+                self::assertSame('filter.any_of', $errors[0]->path, $label);
+                self::assertSame('type', $errors[0]->keyword, $label);
+            }
+        }
+
+        // Empty any_of list -> minItems
+        try {
+            $parser->parse(['filter' => ['any_of' => []]]);
+            self::fail('Expected ValidationException for empty any_of.');
+        } catch (ValidationException $e) {
+            $errors = $e->errors();
+            self::assertCount(1, $errors);
+            self::assertSame('filter.any_of', $errors[0]->path);
+            self::assertSame('minItems', $errors[0]->keyword);
+        }
+
+        // Malformed branches, whitespace keys, and nested any_of/anyOf all collected cleanly
+        try {
+            $parser->parse([
+                'filter' => [
+                    'any_of' => [
+                        'not-a-map',
+                        [],
+                        ['list', 'branch'],
+                        ['   ' => 'oak', '' => 'pine', 0 => 'int-key'],
+                        ['any_of' => [['title' => 'oak']]],
+                        ['anyOf' => [['title' => 'pine']]],
+                    ],
+                ],
+            ]);
+            self::fail('Expected ValidationException for invalid any_of branches.');
+        } catch (ValidationException $e) {
+            self::assertCount(8, $e->errors());
+            self::assertSame('filter.any_of.0', $e->errors()[0]->path);
+            self::assertSame('type', $e->errors()[0]->keyword);
+            self::assertSame('filter.any_of.1', $e->errors()[1]->path);
+            self::assertSame('minProperties', $e->errors()[1]->keyword);
+            self::assertSame('filter.any_of.2', $e->errors()[2]->path);
+            self::assertSame('type', $e->errors()[2]->keyword);
+            self::assertSame('filter.any_of.3', $e->errors()[3]->path);
+            self::assertSame('key', $e->errors()[3]->keyword);
+            self::assertSame('filter.any_of.3', $e->errors()[4]->path);
+            self::assertSame('key', $e->errors()[4]->keyword);
+            self::assertSame('filter.any_of.3', $e->errors()[5]->path);
+            self::assertSame('key', $e->errors()[5]->keyword);
+            self::assertSame('filter.any_of.4.any_of', $e->errors()[6]->path);
+            self::assertSame('additionalProperties', $e->errors()[6]->keyword);
+            self::assertSame('filter.any_of.5.anyOf', $e->errors()[7]->path);
+            self::assertSame('additionalProperties', $e->errors()[7]->keyword);
         }
     }
 

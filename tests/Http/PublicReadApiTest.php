@@ -499,4 +499,75 @@ final class PublicReadApiTest extends TestCase
             $harness->operationBus->execute(new OperationRequest($operation, $input, $ctx));
         }
     }
+
+    public function testAnonymousAnyOfFilteringEnforcesPublishedOnlyVisibilityAndPrivateBundleIsolation(): void
+    {
+        $harness = new TestApiHarness();
+        $this->seedSchemaAndContent($harness);
+
+        $roles = $harness->kernel->container()->get(RoleRepositoryInterface::class);
+        self::assertInstanceOf(RoleRepositoryInterface::class, $roles);
+
+        $roles->save(new Role(
+            id: AuthenticatedActor::ANONYMOUS_ROLE_ID,
+            name: AuthenticatedActor::ANONYMOUS_ROLE_NAME,
+            label: 'Anonymous',
+            permissions: ['entity.content.article.read_published'],
+        ));
+
+        // 1. Anonymous any_of search matching both published and draft/in_review/archived titles returns ONLY published items
+        $pubSearch = $harness->request(
+            'GET',
+            '/api/v1/content/content/article?filter[any_of][0][title][contains]=Secret&filter[any_of][1][title][contains]=Published+Two',
+        );
+        self::assertSame(200, $pubSearch->getStatusCode());
+        self::assertSame('public, max-age=60', $pubSearch->getHeaderLine('Cache-Control'));
+        $pubJson = TestApiHarness::decodeJson($pubSearch);
+        self::assertSame(1, TestApiHarness::arr($pubJson['meta'])['total']);
+        self::assertSame(['art_pub_2'], array_column(TestApiHarness::arr($pubJson['data']), 'id'));
+
+        // 2. Combined top-level filter[state]=published + filter[any_of] succeeds for anonymous read_published
+        $combinedPub = $harness->request(
+            'GET',
+            '/api/v1/content/content/article?filter[state]=published&filter[any_of][0][title][contains]=One&filter[any_of][1][title][contains]=Two&sort=title',
+        );
+        self::assertSame(200, $combinedPub->getStatusCode());
+        $combinedJson = TestApiHarness::decodeJson($combinedPub);
+        self::assertSame(2, TestApiHarness::arr($combinedJson['meta'])['total']);
+        self::assertSame(['art_pub_1', 'art_pub_2'], array_column(TestApiHarness::arr($combinedJson['data']), 'id'));
+
+        // 3. Anonymous any_of attempting non-published state filter in any branch -> 401 Unauthorized
+        foreach (['draft', 'in_review', 'archived'] as $forbiddenState) {
+            $stateProbe = $harness->request(
+                'GET',
+                '/api/v1/content/content/article?filter[any_of][0][title]=Published+One&filter[any_of][1][state]=' . $forbiddenState,
+            );
+            self::assertSame(401, $stateProbe->getStatusCode(), $forbiddenState);
+            self::assertSame('Bearer', $stateProbe->getHeaderLine('WWW-Authenticate'), $forbiddenState);
+        }
+
+        // 4. Anonymous any_of referencing api_visible: false or redacted actor columns -> 422 Problem Details
+        foreach ([
+            '/api/v1/content/content/article?filter[any_of][0][internal_notes][contains]=Confidential' => 'filter.any_of.0.internal_notes',
+            '/api/v1/content/content/article?filter[any_of][0][title]=Published+One&filter[any_of][1][secret_ref]=auth_pub' => 'filter.any_of.1.secret_ref',
+            '/api/v1/content/content/article?filter[any_of][0][createdBy]=system_seed' => 'filter.any_of.0.createdBy',
+            '/api/v1/content/content/article?filter[any_of][0][created_by]=system_seed' => 'filter.any_of.0.created_by',
+            '/api/v1/content/content/article?filter[any_of][0][updatedBy]=system_seed' => 'filter.any_of.0.updatedBy',
+            '/api/v1/content/content/article?filter[any_of][0][updated_by]=system_seed' => 'filter.any_of.0.updated_by',
+        ] as $uri => $expectedPath) {
+            $res = $harness->request('GET', $uri);
+            self::assertSame(422, $res->getStatusCode(), $uri);
+            self::assertSame('application/problem+json', $res->getHeaderLine('Content-Type'), $uri);
+            $errors = TestApiHarness::arr(TestApiHarness::decodeJson($res)['errors']);
+            self::assertSame($expectedPath, TestApiHarness::arr($errors[0])['path'], $uri);
+        }
+
+        // 5. Private bundle probe via any_of still returns 401 (never leaks hidden field names via 422)
+        $privateProbe = $harness->request(
+            'GET',
+            '/api/v1/content/internal/secret_bundle?filter[any_of][0][created_by]=system_seed',
+        );
+        self::assertSame(401, $privateProbe->getStatusCode());
+        self::assertSame('Bearer', $privateProbe->getHeaderLine('WWW-Authenticate'));
+    }
 }

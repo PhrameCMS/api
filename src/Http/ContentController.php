@@ -102,6 +102,10 @@ final readonly class ContentController
                 $input['filters'] = $query->filters;
             }
 
+            if ($query->anyOf !== []) {
+                $input['any_of'] = $query->anyOf;
+            }
+
             if ($query->sort !== []) {
                 $input['sort'] = $query->sort;
             }
@@ -677,7 +681,7 @@ final readonly class ContentController
         string $bundle,
         bool $isAnonymous,
     ): void {
-        if ($query->filters === [] && $query->sort === []) {
+        if ($query->filters === [] && $query->anyOf === [] && $query->sort === []) {
             return;
         }
 
@@ -691,6 +695,18 @@ final readonly class ContentController
                     message: sprintf('Field "%s" cannot be used in filters.', $field),
                     keyword: 'filter',
                 );
+            }
+        }
+
+        foreach ($query->anyOf as $index => $branch) {
+            foreach (array_keys($branch) as $field) {
+                if ($this->isRestrictedQueryField($field, $hiddenFields, $isAnonymous)) {
+                    $errors[] = new ValidationError(
+                        path: sprintf('filter.any_of.%d.%s', $index, $field),
+                        message: sprintf('Field "%s" cannot be used in filters.', $field),
+                        keyword: 'filter',
+                    );
+                }
             }
         }
 

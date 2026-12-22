@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PhrameCms\Api\OpenApi\Support;
 
 use PhrameCms\Api\Query\QueryParser;
+use PhrameCms\Entity\Model\EntityQuery;
 use PhrameCms\Entity\Workflow\WorkflowState;
 
 /**
@@ -110,7 +111,23 @@ final readonly class BundlePathsBuilder
                         [],
                     ],
                     'parameters' => [
-                        OpenApiComponentsBuilder::deepObjectQueryParam('filter', 'Field filter conditions'),
+                        OpenApiComponentsBuilder::deepObjectQueryParam(
+                            'filter',
+                            'Field filter conditions (combined with AND); supports bounded filter[any_of][0..9][field] OR filter groups (1 level deep)',
+                            properties: [
+                                'any_of' => [
+                                    'type' => 'array',
+                                    'minItems' => 1,
+                                    'maxItems' => EntityQuery::MAX_ANY_OF_BRANCHES,
+                                    'description' => 'Optional list of 1-10 non-empty filter maps combined with logical OR (fields within each branch combine with logical AND; the group is AND-ed with top-level filters; 1 level deep)',
+                                    'items' => [
+                                        'type' => 'object',
+                                        'minProperties' => 1,
+                                        'additionalProperties' => true,
+                                    ],
+                                ],
+                            ],
+                        ),
                         OpenApiComponentsBuilder::queryParam('sort', ['type' => 'string'], 'Comma-separated sort fields (prefix with "-" for descending)'),
                         OpenApiComponentsBuilder::queryParam('page[limit]', ['type' => 'integer', 'minimum' => 1, 'maximum' => QueryParser::DEFAULT_MAX_LIMIT], 'Page size'),
                         OpenApiComponentsBuilder::queryParam('page[offset]', ['type' => 'integer', 'minimum' => 0], 'Page offset'),
