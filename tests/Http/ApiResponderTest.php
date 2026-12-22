@@ -33,12 +33,21 @@ use PhrameCms\Entity\Workflow\WorkflowState;
 use PhrameCms\Routing\Exception\HttpException;
 use PhrameCms\Routing\Exception\RouteNotFoundException;
 use PhrameCms\Routing\Http\ProblemDetailsResponder;
+use PhrameCms\Routing\Http\ProblemType;
 use PhrameCms\Routing\HttpKernel;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
 final class ApiResponderTest extends TestCase
 {
+    public function testProblemTypeConstantsReferenceCanonicalRoutingProblemTypes(): void
+    {
+        self::assertSame(ProblemType::UNAUTHORIZED, ApiResponder::UNAUTHORIZED_TYPE);
+        self::assertSame('https://phramecms.org/problems/unauthorized', ApiResponder::UNAUTHORIZED_TYPE);
+        self::assertSame(ProblemType::NOT_FOUND, ApiResponder::NOT_FOUND_TYPE);
+        self::assertSame('https://phramecms.org/problems/not-found', ApiResponder::NOT_FOUND_TYPE);
+    }
+
     public function testDirectControllerWithoutActorReturns401AndPropagatesCorrelationId(): void
     {
         $harness = new TestApiHarness();
@@ -348,7 +357,7 @@ final class ApiResponderTest extends TestCase
         $res422Generic = $responder->fromThrowable(new EntityException('Invalid entity state.'), $request);
         self::assertSame(422, $res422Generic->getStatusCode());
         $genericJson = TestApiHarness::decodeJson($res422Generic);
-        self::assertSame('https://phramecms.dev/problems/validation-error', $genericJson['type']);
+        self::assertSame(ProblemType::VALIDATION_ERROR, $genericJson['type']);
         self::assertSame('Unprocessable Content', $genericJson['title']);
         self::assertSame(422, $genericJson['status']);
         $genericErrors = TestApiHarness::arr($genericJson['errors']);
@@ -362,7 +371,7 @@ final class ApiResponderTest extends TestCase
         );
         self::assertSame(422, $res422UnknownField->getStatusCode());
         $unknownFieldJson = TestApiHarness::decodeJson($res422UnknownField);
-        self::assertSame('https://phramecms.dev/problems/validation-error', $unknownFieldJson['type']);
+        self::assertSame(ProblemType::VALIDATION_ERROR, $unknownFieldJson['type']);
         self::assertSame('Unprocessable Content', $unknownFieldJson['title']);
         self::assertStringContainsString('mystery', TestApiHarness::str($unknownFieldJson['detail']));
 
@@ -380,6 +389,7 @@ final class ApiResponderTest extends TestCase
         $res404NotFound = $responder->fromThrowable(EntityNotFoundException::forId('missing_1'), $request);
         self::assertSame(404, $res404NotFound->getStatusCode());
         $notFoundJson = TestApiHarness::decodeJson($res404NotFound);
+        self::assertSame(ProblemType::NOT_FOUND, $notFoundJson['type']);
         self::assertSame('/api/v1/content/media/image/media_1', $notFoundJson['instance']);
 
         // Empty EntityNotFoundException and SnapshotNotFoundException messages fall back to 'Resource not found.'
@@ -399,7 +409,9 @@ final class ApiResponderTest extends TestCase
         // Direct notFound() and 401 include instance when path is non-empty, omit instance when URI path is empty
         $directNotFound = $responder->notFound('Config missing.', $request);
         self::assertSame(404, $directNotFound->getStatusCode());
-        self::assertSame('/api/v1/content/media/image/media_1', TestApiHarness::decodeJson($directNotFound)['instance']);
+        $directNotFoundJson = TestApiHarness::decodeJson($directNotFound);
+        self::assertSame(ProblemType::NOT_FOUND, $directNotFoundJson['type']);
+        self::assertSame('/api/v1/content/media/image/media_1', $directNotFoundJson['instance']);
 
         $res401WithInstance = $responder->fromThrowable(new HttpException(401, 'Auth needed.'), $request);
         self::assertSame(401, $res401WithInstance->getStatusCode());

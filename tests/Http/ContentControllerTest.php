@@ -33,6 +33,7 @@ use PhrameCms\Core\Security\AllowAllPolicyEnforcer;
 use PhrameCms\Entity\Contract\EntitySchemaRegistryInterface;
 use PhrameCms\Entity\Model\EntityRecord;
 use PhrameCms\Entity\Workflow\WorkflowState;
+use PhrameCms\Routing\Http\ProblemType;
 use PhrameCms\Routing\HttpKernel;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ResponseInterface;
@@ -598,7 +599,7 @@ final class ContentControllerTest extends TestCase
         self::assertSame(422, $unknownLimit->getStatusCode());
         self::assertSame('application/problem+json', $unknownLimit->getHeaderLine('Content-Type'));
         $unknownLimitJson = TestApiHarness::decodeJson($unknownLimit);
-        self::assertSame('https://phramecms.dev/problems/validation-error', $unknownLimitJson['type']);
+        self::assertSame(ProblemType::VALIDATION_ERROR, $unknownLimitJson['type']);
         self::assertSame('Unprocessable Content', $unknownLimitJson['title']);
         self::assertSame(422, $unknownLimitJson['status']);
         self::assertSame('/api/v1/content/node/article', $unknownLimitJson['instance']);
@@ -1527,7 +1528,7 @@ final class ContentControllerTest extends TestCase
         self::assertSame(404, $response->getStatusCode());
         self::assertSame('application/problem+json', $response->getHeaderLine('Content-Type'));
         $json = TestApiHarness::decodeJson($response);
-        self::assertSame('https://phramecms.dev/problems/not-found', $json['type']);
+        self::assertSame(ProblemType::NOT_FOUND, $json['type']);
         self::assertSame('Not Found', $json['title']);
         self::assertSame(404, $json['status']);
         $detail = TestApiHarness::str($json['detail']);

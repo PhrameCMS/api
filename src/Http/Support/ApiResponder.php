@@ -27,6 +27,7 @@ use PhrameCms\Routing\Exception\HttpException;
 use PhrameCms\Routing\Exception\RouteNotFoundException;
 use PhrameCms\Routing\Http\ProblemDetails;
 use PhrameCms\Routing\Http\ProblemDetailsResponder;
+use PhrameCms\Routing\Http\ProblemType;
 use PhrameCms\Routing\HttpKernel;
 use PhrameCms\Routing\Route;
 use Psr\Http\Message\ResponseFactoryInterface;
@@ -42,8 +43,8 @@ final readonly class ApiResponder
     public const string ACTOR_ATTRIBUTE = 'phrame.actor';
     public const string ANONYMOUS_ATTRIBUTE = 'phrame.anonymous';
     public const string IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key';
-    public const string UNAUTHORIZED_TYPE = 'https://phramecms.dev/problems/unauthorized';
-    public const string NOT_FOUND_TYPE = 'https://phramecms.dev/problems/not-found';
+    public const string UNAUTHORIZED_TYPE = ProblemType::UNAUTHORIZED;
+    public const string NOT_FOUND_TYPE = ProblemType::NOT_FOUND;
     public const int DEFAULT_PUBLIC_CACHE_MAX_AGE = 60;
     public const string AUTHENTICATED_CACHE_CONTROL = 'private, no-store';
     public const string LOG_CHANNEL = 'api';
