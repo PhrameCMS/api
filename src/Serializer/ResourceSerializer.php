@@ -137,8 +137,13 @@ final readonly class ResourceSerializer implements ResourceSerializerInterface
     {
         $params = [];
 
-        if ($query->filters !== []) {
-            $params['filter'] = $query->filters;
+        $filterParams = $query->filters;
+        if ($query->anyOf !== []) {
+            $filterParams['any_of'] = $query->anyOf;
+        }
+
+        if ($filterParams !== []) {
+            $params['filter'] = $filterParams;
         }
 
         if ($query->sort !== []) {

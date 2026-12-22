@@ -329,7 +329,8 @@ final readonly class OpenApiComponentsBuilder
     }
 
     /**
-     * @param array<string, mixed> $additionalProperties
+     * @param array<string, mixed>|bool $additionalProperties
+     * @param array<string, array<string, mixed>> $properties
      *
      * @return array<string, mixed>
      */
@@ -337,7 +338,18 @@ final readonly class OpenApiComponentsBuilder
         string $name,
         string $description,
         array|bool $additionalProperties = true,
+        array $properties = [],
     ): array {
+        $schema = [
+            'type' => 'object',
+        ];
+
+        if ($properties !== []) {
+            $schema['properties'] = $properties;
+        }
+
+        $schema['additionalProperties'] = $additionalProperties;
+
         return [
             'name' => $name,
             'in' => 'query',
@@ -345,10 +357,7 @@ final readonly class OpenApiComponentsBuilder
             'description' => $description,
             'style' => 'deepObject',
             'explode' => true,
-            'schema' => [
-                'type' => 'object',
-                'additionalProperties' => $additionalProperties,
-            ],
+            'schema' => $schema,
         ];
     }
 

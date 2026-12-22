@@ -8,6 +8,7 @@ use DateTimeImmutable;
 use PhrameCms\Api\Contract\ResourceSerializerInterface;
 use PhrameCms\Api\Document\ResourceObject;
 use PhrameCms\Api\Query\ApiQuery;
+use PhrameCms\Api\Query\QueryParser;
 use PhrameCms\Api\Serializer\ResourceSerializer;
 use PhrameCms\Api\Tests\Http\TestApiHarness;
 use PhrameCms\Entity\Contract\EntitySchemaRegistryInterface;
@@ -167,6 +168,63 @@ final class ResourceSerializerTest extends TestCase
         self::assertIsArray($defaultAuthDoc->data);
         self::assertSame('usr_1', $defaultAuthDoc->data[0]->attributes['created_by']);
         self::assertSame('usr_2', $defaultAuthDoc->data[0]->attributes['updated_by']);
+    }
+
+    public function testSerializesCollectionLinksPreservingAnyOfFilters(): void
+    {
+        $serializer = new ResourceSerializer();
+        $parser = new QueryParser();
+        $page = new EntityPage(
+            items: [$this->makeRecord('ent_1', 'Oak Tree', 'oak-tree')],
+            total: 3,
+            limit: 1,
+            offset: 1,
+        );
+
+        $query = new ApiQuery(
+            filters: ['state' => 'published'],
+            sort: [['field' => 'title', 'direction' => 'asc']],
+            limit: 1,
+            offset: 1,
+            anyOf: [
+                ['title' => ['contains' => 'oak']],
+                ['slug' => ['contains' => 'oak']],
+            ],
+        );
+
+        $document = $serializer->serializeCollection($page, '/api/v1/content/content/article', $query);
+        self::assertIsString($document->links['next']);
+        self::assertSame(
+            '/api/v1/content/content/article?filter%5Bstate%5D=published&filter%5Bany_of%5D%5B0%5D%5Btitle%5D%5Bcontains%5D=oak&filter%5Bany_of%5D%5B1%5D%5Bslug%5D%5Bcontains%5D=oak&sort=title&page%5Blimit%5D=1&page%5Boffset%5D=2',
+            $document->links['next'],
+        );
+
+        // Round-trip the generated pagination link query string back through QueryParser
+        $queryString = parse_url($document->links['next'], PHP_URL_QUERY);
+        self::assertIsString($queryString);
+        parse_str($queryString, $rawParams);
+        /** @var array<string, mixed> $typedParams */
+        $typedParams = [];
+        foreach ($rawParams as $k => $v) {
+            $typedParams[(string) $k] = $v;
+        }
+        $reparsed = $parser->parse($typedParams);
+        self::assertSame(['state' => 'published'], $reparsed->filters);
+        self::assertSame($query->anyOf, $reparsed->anyOf);
+        self::assertSame(1, $reparsed->limit);
+        self::assertSame(2, $reparsed->offset);
+
+        // Also works when only any_of is present without top-level filters
+        $anyOfOnlyQuery = new ApiQuery(
+            limit: 1,
+            offset: 0,
+            anyOf: [['title' => ['contains' => 'oak']]],
+        );
+        $anyOfOnlyDoc = $serializer->serializeCollection($page, '/api/v1/content/content/article', $anyOfOnlyQuery);
+        self::assertSame(
+            '/api/v1/content/content/article?filter%5Bany_of%5D%5B0%5D%5Btitle%5D%5Bcontains%5D=oak&page%5Blimit%5D=1&page%5Boffset%5D=1',
+            $anyOfOnlyDoc->links['self'],
+        );
     }
 
     public function testSerializesFirstLastAndEmptyCollectionLinksCorrectly(): void

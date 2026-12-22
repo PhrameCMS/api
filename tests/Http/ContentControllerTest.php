@@ -1932,6 +1932,134 @@ final class ContentControllerTest extends TestCase
         ], $recordingPolicy->calls[1]['context']);
     }
 
+    public function testAnyOfMultiFieldSearchCombinedAndFiltersVisibilityRejectionAndBounds(): void
+    {
+        $harness = new TestApiHarness();
+        $ctx = $this->adminContext('seed-any-of');
+
+        foreach ([
+            ['entity_type.create', ['id' => 'botany', 'label' => 'Botany']],
+            ['bundle.create', ['entity_type' => 'botany', 'id' => 'plant', 'label' => 'Plant', 'default_state' => 'published']],
+            ['field_storage.create', ['entity_type' => 'botany', 'name' => 'common_name', 'type' => 'string']],
+            ['field_storage.create', ['entity_type' => 'botany', 'name' => 'scientific_name', 'type' => 'string']],
+            ['field_storage.create', ['entity_type' => 'botany', 'name' => 'category', 'type' => 'string']],
+            ['field_storage.create', ['entity_type' => 'botany', 'name' => 'internal_notes', 'type' => 'string']],
+            ['field_instance.attach', ['entity_type' => 'botany', 'bundle' => 'plant', 'field_name' => 'common_name', 'label' => 'Common Name', 'required' => true]],
+            ['field_instance.attach', ['entity_type' => 'botany', 'bundle' => 'plant', 'field_name' => 'scientific_name', 'label' => 'Scientific Name', 'required' => true]],
+            ['field_instance.attach', ['entity_type' => 'botany', 'bundle' => 'plant', 'field_name' => 'category', 'label' => 'Category', 'required' => true]],
+            ['field_instance.attach', ['entity_type' => 'botany', 'bundle' => 'plant', 'field_name' => 'internal_notes', 'label' => 'Internal Notes', 'required' => false, 'api_visible' => false]],
+            ['entity.create', ['entity_type' => 'botany', 'bundle' => 'plant', 'id' => 'pl_red_oak', 'state' => 'published', 'fields' => ['common_name' => 'Red Oak', 'scientific_name' => 'Quercus rubra', 'category' => 'tree', 'internal_notes' => 'secret-alpha']]],
+            ['entity.create', ['entity_type' => 'botany', 'bundle' => 'plant', 'id' => 'pl_cork', 'state' => 'published', 'fields' => ['common_name' => 'Cork Bark', 'scientific_name' => 'Quercus suber', 'category' => 'tree', 'internal_notes' => 'secret-beta']]],
+            ['entity.create', ['entity_type' => 'botany', 'bundle' => 'plant', 'id' => 'pl_oak_fern', 'state' => 'published', 'fields' => ['common_name' => 'Oak Fern', 'scientific_name' => 'Gymnocarpium dryopteris', 'category' => 'fern', 'internal_notes' => 'secret-gamma']]],
+            ['entity.create', ['entity_type' => 'botany', 'bundle' => 'plant', 'id' => 'pl_scots_pine', 'state' => 'draft', 'fields' => ['common_name' => 'Scots Pine', 'scientific_name' => 'Pinus sylvestris', 'category' => 'tree', 'internal_notes' => 'secret-delta']]],
+        ] as [$op, $input]) {
+            $harness->operationBus->execute(new OperationRequest($op, $input, $ctx));
+        }
+
+        $adminToken = $harness->issueToken('botany_admin', ['*']);
+        $noReadToken = $harness->issueToken('botany_no_read', ['entity.node.article.read']);
+
+        // 1. Multi-field OR search across common_name and scientific_name with sort + pagination
+        $orSearch = $harness->request(
+            'GET',
+            '/api/v1/content/botany/plant?filter[any_of][0][common_name][contains]=oak&filter[any_of][1][scientific_name][contains]=quercus&sort=common_name&page[limit]=2&page[offset]=0',
+            $adminToken,
+        );
+        self::assertSame(200, $orSearch->getStatusCode());
+        $orJson = TestApiHarness::decodeJson($orSearch);
+        self::assertSame(3, TestApiHarness::arr($orJson['meta'])['total']);
+        self::assertSame(['pl_cork', 'pl_oak_fern'], array_column(TestApiHarness::arr($orJson['data']), 'id'));
+        self::assertStringContainsString('filter%5Bany_of%5D%5B0%5D%5Bcommon_name%5D%5Bcontains%5D=oak', TestApiHarness::str(TestApiHarness::arr($orJson['links'])['next']));
+
+        // 2. Combined top-level AND (category=tree) + any_of OR excludes Oak Fern (category=fern) and includes matching trees
+        $combined = $harness->request(
+            'GET',
+            '/api/v1/content/botany/plant?filter[category]=tree&filter[any_of][0][common_name][contains]=oak&filter[any_of][1][scientific_name][contains]=pinus&sort=common_name',
+            $adminToken,
+        );
+        self::assertSame(200, $combined->getStatusCode());
+        $combinedJson = TestApiHarness::decodeJson($combined);
+        self::assertSame(2, TestApiHarness::arr($combinedJson['meta'])['total']);
+        self::assertSame(['pl_red_oak', 'pl_scots_pine'], array_column(TestApiHarness::arr($combinedJson['data']), 'id'));
+
+        // 3. Multi-field AND within a single any_of branch combined with another branch
+        $multiFieldBranch = $harness->request(
+            'GET',
+            '/api/v1/content/botany/plant?filter[any_of][0][category]=tree&filter[any_of][0][common_name][contains]=oak&filter[any_of][1][scientific_name][contains]=suber&sort=common_name',
+            $adminToken,
+        );
+        self::assertSame(200, $multiFieldBranch->getStatusCode());
+        $multiFieldJson = TestApiHarness::decodeJson($multiFieldBranch);
+        self::assertSame(['pl_cork', 'pl_red_oak'], array_column(TestApiHarness::arr($multiFieldJson['data']), 'id'));
+
+        // 4. api_visible: false field inside any_of branch (with no top-level filter/sort) -> 422 Problem Details
+        $hiddenBranch0 = $harness->request(
+            'GET',
+            '/api/v1/content/botany/plant?filter[any_of][0][internal_notes][contains]=secret',
+            $adminToken,
+        );
+        self::assertSame(422, $hiddenBranch0->getStatusCode());
+        self::assertSame('application/problem+json', $hiddenBranch0->getHeaderLine('Content-Type'));
+        $hidden0Json = TestApiHarness::decodeJson($hiddenBranch0);
+        self::assertSame(ProblemType::VALIDATION_ERROR, $hidden0Json['type']);
+        $hidden0Errors = TestApiHarness::arr($hidden0Json['errors']);
+        self::assertCount(1, $hidden0Errors);
+        self::assertSame('filter.any_of.0.internal_notes', TestApiHarness::arr($hidden0Errors[0])['path']);
+
+        $hiddenBranch1 = $harness->request(
+            'GET',
+            '/api/v1/content/botany/plant?filter[any_of][0][common_name][contains]=oak&filter[any_of][1][internal_notes][contains]=secret',
+            $adminToken,
+        );
+        self::assertSame(422, $hiddenBranch1->getStatusCode());
+        $hidden1Errors = TestApiHarness::arr(TestApiHarness::decodeJson($hiddenBranch1)['errors']);
+        self::assertSame('filter.any_of.1.internal_notes', TestApiHarness::arr($hidden1Errors[0])['path']);
+
+        // Unauthorized authenticated caller probing hidden field in any_of gets 403 (never leaks field existence via 422)
+        $forbiddenProbe = $harness->request(
+            'GET',
+            '/api/v1/content/botany/plant?filter[any_of][0][internal_notes][contains]=secret',
+            $noReadToken,
+        );
+        self::assertSame(403, $forbiddenProbe->getStatusCode());
+
+        // 5. Exceeding branch limit (> 10 branches) -> 422 Problem Details
+        $elevenParts = [];
+        for ($i = 0; $i < 11; $i++) {
+            $elevenParts[] = sprintf('filter[any_of][%d][common_name]=item_%d', $i, $i);
+        }
+        $tooManyBranches = $harness->request(
+            'GET',
+            '/api/v1/content/botany/plant?' . implode('&', $elevenParts),
+            $adminToken,
+        );
+        self::assertSame(422, $tooManyBranches->getStatusCode());
+        $tooManyJson = TestApiHarness::decodeJson($tooManyBranches);
+        self::assertSame(ProblemType::VALIDATION_ERROR, $tooManyJson['type']);
+        self::assertSame('filter.any_of', TestApiHarness::arr(TestApiHarness::arr($tooManyJson['errors'])[0])['path']);
+
+        // 6. Nested any_of -> 422 Problem Details
+        $nestedAnyOf = $harness->request(
+            'GET',
+            '/api/v1/content/botany/plant?filter[any_of][0][any_of][0][common_name]=Red+Oak',
+            $adminToken,
+        );
+        self::assertSame(422, $nestedAnyOf->getStatusCode());
+        $nestedErrors = TestApiHarness::arr(TestApiHarness::decodeJson($nestedAnyOf)['errors']);
+        self::assertSame('filter.any_of.0.any_of', TestApiHarness::arr($nestedErrors[0])['path']);
+
+        // 7. Top-level ?any_of[0][...]=... -> 422 with actionable hint
+        $topLevelAnyOf = $harness->request(
+            'GET',
+            '/api/v1/content/botany/plant?any_of[0][common_name]=Red+Oak',
+            $adminToken,
+        );
+        self::assertSame(422, $topLevelAnyOf->getStatusCode());
+        $topLevelErrors = TestApiHarness::arr(TestApiHarness::decodeJson($topLevelAnyOf)['errors']);
+        self::assertSame('any_of', TestApiHarness::arr($topLevelErrors[0])['path']);
+        self::assertStringContainsString('filter[any_of][0][...]', TestApiHarness::str(TestApiHarness::arr($topLevelErrors[0])['message']));
+    }
+
     private function seedAlternativeScopeBundles(TestApiHarness $harness): void
     {
         $ctx = $this->adminContext('seed-alt-scope-bundles');

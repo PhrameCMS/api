@@ -20,7 +20,7 @@ Plug-and-play headless REST / JSON:API and dynamic OpenAPI 3.1 module for **Phra
   - `DELETE /api/v1/content/{entity_type}/{bundle}/{id}` (delete; supports `?dry_run=true`, `Idempotency-Key`, and `409 Conflict` referential-integrity protection)
   - `GET /api/v1/content/{entity_type}/{bundle}/{id}/revisions` (immutable revision history)
   - `POST /api/v1/content/{entity_type}/{bundle}/{id}/transitions` (workflow transitions; supports `?dry_run=true` and `Idempotency-Key`)
-- **Query Capabilities**: Standardized filtering (`?filter[state]=published`), sorting (`?sort=-created_at,title`, max 10 clauses by default), offset pagination (`?page[limit]=50&page[offset]=0`, max limit 100), sparse fieldsets (`?fields[node--article]=title,slug` or `?fields[article]=title,slug`), and relationship inclusion (`?include=author,tags`, restricted to visible `entity_reference` fields with configurable caps). Unrecognized query parameters return actionable HTTP `422` RFC 9457 Problem Details.
+- **Query Capabilities**: Standardized filtering (`?filter[state]=published`), bounded multi-field OR filtering (`?filter[any_of][0][title][contains]=oak&filter[any_of][1][body][contains]=oak`, 1–10 branches, 1 level deep), sorting (`?sort=-created_at,title`, max 10 clauses by default), offset pagination (`?page[limit]=50&page[offset]=0`, max limit 100), sparse fieldsets (`?fields[node--article]=title,slug` or `?fields[article]=title,slug`), and relationship inclusion (`?include=author,tags`, restricted to visible `entity_reference` fields with configurable caps). Unrecognized query parameters return actionable HTTP `422` RFC 9457 Problem Details.
 - **Config & Schema Introspection Endpoints**:
   - `GET /api/v1/schema`, `GET /api/v1/schema/entities/{entity_type}`, and `GET /api/v1/schema/entities/{entity_type}/{bundle}` exposing live compiled JSON Schemas.
   - `GET /api/v1/config` (optional `?prefix=...`), `GET /api/v1/config/diff` (optional `?prefix=...`, `?snapshot_id=...`), `GET /api/v1/config/{name}`, `PUT /api/v1/config/{name}` (`?dry_run=true`, `Idempotency-Key`), and `DELETE /api/v1/config/{name}` (`?dry_run=true`, `?reason=...`, `Idempotency-Key`).
@@ -51,8 +51,8 @@ Mutating endpoints accept both `application/vnd.api+json` and `application/json`
 
 - PHP `^8.5`
 - `phramecms/core` (`^0.3.3`)
-- `phramecms/routing` (`^0.3.2`)
-- `phramecms/entity` (`^0.3.3`)
+- `phramecms/routing` (`^0.3.3`)
+- `phramecms/entity` (`^0.3.4`)
 - `phramecms/config` (`^0.3`)
 - `phramecms/user` (`^0.3`, optional — enables Bearer token auth & RBAC/ABAC policy enforcement; endpoints fail closed with `401` when omitted)
 

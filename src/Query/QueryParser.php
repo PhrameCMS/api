@@ -9,6 +9,7 @@ use PhrameCms\Api\Contract\QueryParserInterface;
 use PhrameCms\Core\Exception\ValidationException;
 use PhrameCms\Core\Schema\ValidationError;
 use PhrameCms\Core\Schema\ValidationResult;
+use PhrameCms\Entity\Model\EntityQuery;
 
 final readonly class QueryParser implements QueryParserInterface
 {
@@ -17,6 +18,7 @@ final readonly class QueryParser implements QueryParserInterface
     public const int DEFAULT_MAX_SORT_CLAUSES = 10;
     public const int DEFAULT_MAX_INCLUDES = 10;
     public const int DEFAULT_MAX_FILTER_CLAUSES = 20;
+    public const int DEFAULT_MAX_ANY_OF_BRANCHES = EntityQuery::MAX_ANY_OF_BRANCHES;
 
     /** @var list<string> */
     private const array ALLOWED_TOP_LEVEL_PARAMS = [
@@ -39,6 +41,8 @@ final readonly class QueryParser implements QueryParserInterface
         'limit' => 'Use "page[limit]" instead of "limit".',
         'offset' => 'Use "page[offset]" instead of "offset".',
         'filters' => 'Use "filter[...]" instead of "filters".',
+        'any_of' => 'Use "filter[any_of][0][...]" instead of "any_of".',
+        'anyOf' => 'Use "filter[any_of][0][...]" instead of "anyOf".',
     ];
 
     public function __construct(
@@ -47,6 +51,7 @@ final readonly class QueryParser implements QueryParserInterface
         private int $maxSortClauses = self::DEFAULT_MAX_SORT_CLAUSES,
         private int $maxIncludes = self::DEFAULT_MAX_INCLUDES,
         private int $maxFilterClauses = self::DEFAULT_MAX_FILTER_CLAUSES,
+        private int $maxAnyOfBranches = self::DEFAULT_MAX_ANY_OF_BRANCHES,
     ) {
         if ($defaultLimit < 1) {
             throw new InvalidArgumentException(sprintf('Default limit must be at least 1, got %d.', $defaultLimit));
@@ -71,6 +76,14 @@ final readonly class QueryParser implements QueryParserInterface
         if ($maxFilterClauses < 1) {
             throw new InvalidArgumentException(sprintf('Max filter clauses must be at least 1, got %d.', $maxFilterClauses));
         }
+
+        if ($maxAnyOfBranches < 1 || $maxAnyOfBranches > EntityQuery::MAX_ANY_OF_BRANCHES) {
+            throw new InvalidArgumentException(sprintf(
+                'Max any_of branches must be between 1 and %d, got %d.',
+                EntityQuery::MAX_ANY_OF_BRANCHES,
+                $maxAnyOfBranches,
+            ));
+        }
     }
 
     public function parse(array $queryParams): ApiQuery
@@ -79,7 +92,7 @@ final readonly class QueryParser implements QueryParserInterface
         $errors = [];
 
         $this->validateTopLevelParams($queryParams, $errors);
-        $filters = $this->parseFilters($queryParams, $errors);
+        [$filters, $anyOf] = $this->parseFilters($queryParams, $errors);
         $sort = $this->parseSort($queryParams, $errors);
         [$limit, $offset] = $this->parsePagination($queryParams, $errors);
         $sparseFields = $this->parseSparseFields($queryParams, $errors);
@@ -98,6 +111,7 @@ final readonly class QueryParser implements QueryParserInterface
             sparseFields: $sparseFields,
             include: $include,
             dryRun: $dryRun,
+            anyOf: $anyOf,
         );
     }
 
@@ -128,30 +142,47 @@ final readonly class QueryParser implements QueryParserInterface
      * @param array<string, mixed> $queryParams
      * @param list<ValidationError> $errors
      *
-     * @return array<string, mixed>
+     * @return array{0: array<string, mixed>, 1: list<array<string, mixed>>}
      */
     private function parseFilters(array $queryParams, array &$errors): array
     {
         if (!array_key_exists('filter', $queryParams)) {
-            return [];
+            return [[], []];
         }
 
         $rawFilter = $queryParams['filter'];
         if (!is_array($rawFilter)) {
             $errors[] = new ValidationError('filter', 'Query parameter "filter" must be an associative map.', 'type');
 
-            return [];
+            return [[], []];
         }
 
         $clauseCount = 0;
         $filters = [];
+        /** @var list<array<string, mixed>> $anyOf */
+        $anyOf = [];
+
         foreach ($rawFilter as $field => $value) {
             if (!is_string($field) || trim($field) === '') {
                 $errors[] = new ValidationError('filter', 'Filter field names must be non-empty strings.', 'key');
                 continue;
             }
 
-            $clauseCount += is_array($value) && !array_is_list($value) ? count($value) : 1;
+            if ($field === 'any_of') {
+                $anyOf = $this->parseAnyOf($value, $errors, $clauseCount);
+                continue;
+            }
+
+            if ($field === 'anyOf') {
+                $errors[] = new ValidationError(
+                    'filter.anyOf',
+                    'Unrecognized filter key "anyOf". Use "filter[any_of][0][...]" instead of "filter[anyOf]".',
+                    'additionalProperties',
+                );
+                continue;
+            }
+
+            $clauseCount += self::countFilterClauses($value);
             $filters[$field] = $value;
         }
 
@@ -162,10 +193,100 @@ final readonly class QueryParser implements QueryParserInterface
                 'maxProperties',
             );
 
+            return [[], []];
+        }
+
+        return [$filters, $anyOf];
+    }
+
+    /**
+     * @param list<ValidationError> $errors
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function parseAnyOf(mixed $rawAnyOf, array &$errors, int &$clauseCount): array
+    {
+        if (!is_array($rawAnyOf) || !array_is_list($rawAnyOf)) {
+            $errors[] = new ValidationError(
+                'filter.any_of',
+                'Query parameter "filter[any_of]" must be a 0-indexed list of filter maps (e.g. "filter[any_of][0][field]=value").',
+                'type',
+            );
+
             return [];
         }
 
-        return $filters;
+        if ($rawAnyOf === []) {
+            $errors[] = new ValidationError(
+                'filter.any_of',
+                'Query parameter "filter[any_of]" must contain at least 1 branch.',
+                'minItems',
+            );
+
+            return [];
+        }
+
+        if (count($rawAnyOf) > $this->maxAnyOfBranches) {
+            $errors[] = new ValidationError(
+                'filter.any_of',
+                sprintf(
+                    'Query parameter "filter[any_of]" supports at most %d branches, got %d.',
+                    $this->maxAnyOfBranches,
+                    count($rawAnyOf),
+                ),
+                'maxItems',
+            );
+
+            return [];
+        }
+
+        /** @var list<array<string, mixed>> $branches */
+        $branches = [];
+
+        foreach ($rawAnyOf as $index => $rawBranch) {
+            if (!is_array($rawBranch) || $rawBranch === [] || array_is_list($rawBranch)) {
+                $errors[] = new ValidationError(
+                    sprintf('filter.any_of.%d', $index),
+                    sprintf('Query parameter "filter[any_of][%d]" must be a non-empty filter map.', $index),
+                    $rawBranch === [] ? 'minProperties' : 'type',
+                );
+                continue;
+            }
+
+            /** @var array<string, mixed> $branch */
+            $branch = [];
+            foreach ($rawBranch as $field => $value) {
+                if (!is_string($field) || trim($field) === '') {
+                    $errors[] = new ValidationError(
+                        sprintf('filter.any_of.%d', $index),
+                        sprintf('Filter field names in "filter[any_of][%d]" must be non-empty strings.', $index),
+                        'key',
+                    );
+                    continue;
+                }
+
+                if ($field === 'any_of' || $field === 'anyOf') {
+                    $errors[] = new ValidationError(
+                        sprintf('filter.any_of.%d.%s', $index, $field),
+                        sprintf('Nested "%s" groups are not allowed inside "filter[any_of][%d]".', $field, $index),
+                        'additionalProperties',
+                    );
+                    continue;
+                }
+
+                $clauseCount += self::countFilterClauses($value);
+                $branch[$field] = $value;
+            }
+
+            $branches[] = $branch;
+        }
+
+        return $branches;
+    }
+
+    private static function countFilterClauses(mixed $value): int
+    {
+        return is_array($value) && !array_is_list($value) ? count($value) : 1;
     }
 
     /**

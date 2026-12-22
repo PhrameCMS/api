@@ -594,10 +594,26 @@ final class OpenApiGeneratorTest extends TestCase
                         'name' => 'filter',
                         'in' => 'query',
                         'required' => false,
-                        'description' => 'Field filter conditions',
+                        'description' => 'Field filter conditions (combined with AND); supports bounded filter[any_of][0..9][field] OR filter groups (1 level deep)',
                         'style' => 'deepObject',
                         'explode' => true,
-                        'schema' => ['type' => 'object', 'additionalProperties' => true],
+                        'schema' => [
+                            'type' => 'object',
+                            'properties' => [
+                                'any_of' => [
+                                    'type' => 'array',
+                                    'minItems' => 1,
+                                    'maxItems' => 10,
+                                    'description' => 'Optional list of 1-10 non-empty filter maps combined with logical OR (fields within each branch combine with logical AND; the group is AND-ed with top-level filters; 1 level deep)',
+                                    'items' => [
+                                        'type' => 'object',
+                                        'minProperties' => 1,
+                                        'additionalProperties' => true,
+                                    ],
+                                ],
+                            ],
+                            'additionalProperties' => true,
+                        ],
                     ],
                     [
                         'name' => 'sort',
